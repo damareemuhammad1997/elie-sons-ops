@@ -285,7 +285,8 @@ function sfrCards(h) {
     const maps = c.place && c.place.lat != null ? 'https://www.google.com/maps/dir/?api=1&destination=' + c.place.lat + ',' + c.place.lng : null;
     return `<div class="card ${c.intake_status === 'Active' && !done ? 'hi' : ''}"><div class="row" style="justify-content:space-between"><b>${E(c.deceased)}</b>${badge(c.intake_status === 'Active' ? 'Confirmed' : 'Pending')}</div>
      <div class="small">${E(c.id)} · ${E(c.client)}</div>
-     <div class="small"><b>${E(c.place ? c.place.name : 'Place to confirm')}</b>${c.address ? ' · ' + E(c.address) : ''}</div>
+     <div class="small"><b>${E(c.place ? c.place.name : 'Address: ' + (c.deceased_address || c.address || 'to confirm'))}</b>${c.place && c.address ? ' · ' + E(c.address) : ''}</div>
+     ${!c.place && c.intake_status === 'Active' ? '<div class="iss info">This place is not on the map yet. Your position when you tap "Arrived" will set it for the transfer team.</div>' : ''}
      ${c.caller && c.caller.phone ? `<div class="small">Family: ${E(c.caller.name || '')} · <a href="tel:${E(c.caller.phone)}">${E(c.caller.phone)}</a></div>` : ''}
      ${c.intake_status !== 'Active' ? '<div class="iss info">Not yet activated by Sales. Wait for the confirmation before going.</div>' : ''}
      ${t ? `<div class="iss ${t.status === 'Allocated' ? 'ok' : 'warn'}">${t.status === 'Allocated' && t.run ? 'Transfer team: ' + E(t.run.vehicle_id) + ' · ' + team + ' · ' + (t.run.time_in ? 'arrived ' + hm(t.run.time_in) : 'expected ' + hm(t.run.expected_at)) : 'Transfer vehicle requested — waiting for the QC Officer.'}</div>` : (c.intake_status === 'Active' ? '<div class="iss warn">No transfer vehicle requested yet.</div>' : '')}

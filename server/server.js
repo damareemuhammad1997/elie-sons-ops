@@ -79,6 +79,7 @@ function readJson(req) {
 }
 function serveStatic(p, res, done) {
   if (p === '/' || p === '') return done(302, '', 'text/plain', { Location: '/erp/' });
+  if (/^\/loc\/[A-Za-z0-9_-]{10,}$/.test(p)) p = '/loc/index.html'; // family's location-sharing page (token read by the page)
   if (p === '/m') return done(302, '', 'text/plain', { Location: '/m/' }); if (p === '/erp') return done(302, '', 'text/plain', { Location: '/erp/' });
   let f = path.normalize(path.join(PUB, decodeURIComponent(p)));
   if (!f.startsWith(PUB)) return done(403, 'Forbidden', 'text/plain');

@@ -357,6 +357,27 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: log.join('|') === want, actual: log.join('; ') };
   });
 
+
+  await test('V73-30', 'A residence with only an address: the family shares its location from a link, a pasted map link, or the SFR\'s arrival pins it; no transfer before', async () => {
+    const pf = await E('platform'), sales = await E('sales'), log = [], code = p => p.then(() => 'ok', e => e.code);
+    const mk = async n => (await pf('POST', '/api/intake', { branch_id: 'B1', deceased: 'V73 home ' + n + ' (synthetic)', dod: ymd(Date.now()), contact_name: 'Mrs V73', tel1: '5782 3844', place_kind: 'Residence', deceased_address: 'Royal Road, Solferino ' + n })).id;
+    const a = await mk('A'), b = await mk('B'), c = await mk('C');
+    for (const id of [a, b, c]) { await sales('POST', '/api/cases/' + id + '/sort', { client_type: 'Invoice', sfr_id: 'E13' }); await sales('POST', '/api/cases/' + id + '/activate', { service_type: 'Burial', funeral_home: 'FH-RH' }); }
+    log.push('transfer before pin ' + await code(sales('POST', '/api/cases/' + a + '/transfer-request', {})));
+    const lr = await sales('POST', '/api/cases/' + a + '/location-request'), token = lr.url.split('/loc/')[1];
+    log.push('whatsapp to 2305782... ' + /wa\.me\/23057823844\?text=/.test(lr.whatsapp));
+    const page = await fetch(BASE + '/loc/' + token); log.push('family page ' + page.status + ' ' + /Share my location/.test(await page.text()));
+    const pub = await fetch(BASE + '/api/public/loc/' + token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lat: -20.33, lng: 57.51, acc: 12 }) });
+    const again = await fetch(BASE + '/api/public/loc/' + token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lat: 0, lng: 0 }) });
+    const ca = DB().one('SELECT * FROM cases WHERE id=?', a), la = DB().one('SELECT * FROM locations WHERE id=?', ca.loc_deceased);
+    log.push('shared ' + pub.status + ' reuse ' + again.status, 'pinned ' + (la && la.lat === -20.33 && la.type === 'Private residence'), 'transfer after pin ' + await code(sales('POST', '/api/cases/' + a + '/transfer-request', { wanted_at: iso(t0 + 3 * 86400e3 + 4 * 3600e3) })));
+    log.push('bad map link ' + await code(sales('POST', '/api/cases/' + b + '/place', { map: 'https://maps.app.goo.gl/abc' })), 'good map link ' + await code(sales('POST', '/api/cases/' + b + '/place', { map: 'https://www.google.com/maps/@-20.2400,57.4700,15z' })));
+    const sfr = await M('sfr'); await ev(sfr, 'sfr_in', null, { case_id: c, gps: { lat: -20.25, lng: 57.48, acc: 15 } });
+    const lc = DB().one('SELECT l.* FROM cases c JOIN locations l ON l.id=c.loc_deceased WHERE c.id=?', c); log.push('SFR arrival pins ' + !!(lc && lc.lat === -20.25));
+    const want = 'transfer before pin PLACE_NOT_PINNED|whatsapp to 2305782... true|family page 200 true|shared 200 reuse 404|pinned true|transfer after pin ok|bad map link COORDINATES|good map link ok|SFR arrival pins true';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

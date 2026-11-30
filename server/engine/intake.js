@@ -131,7 +131,6 @@ function activate(ctx, caseId, b) {
     if (!c.dod) ch.dod = str(b.dod, 'Date of death');
     if (b.funeral_home) { if (!loc(b.funeral_home)) throw new AppError(400, 'INVALID_REFERENCE', 'Unknown morgue / funeral home'); ch.funeral_home = b.funeral_home; }
     if (!(ch.funeral_home || c.funeral_home)) throw new AppError(400, 'MORGUE_REQUIRED', 'Choose the P.A.S morgue / funeral home the deceased will be taken to.');
-    if (!c.loc_deceased && !b.loc_deceased) throw new AppError(400, 'PLACE_REQUIRED', 'Set the place of death before activating.');
     if (b.loc_deceased) ch.loc_deceased = b.loc_deceased;
     require('./manage').checkCase(Object.assign({}, ch), ctx.now, { amend: true });
     D.update('cases', caseId, ch);
@@ -147,7 +146,8 @@ function requestTransfer(ctx, caseId, b) {
     if (c.intake_status !== 'Active') throw new AppError(409, 'NOT_ACTIVE', 'Activate the case before requesting a transfer.');
     if (D.one("SELECT id FROM transfer_requests WHERE case_id=? AND status IN ('Requested','Allocated')", caseId)) throw new AppError(409, 'ALREADY_REQUESTED', 'A transfer is already requested or allocated for this case.');
     const from = b.from_loc || c.loc_deceased, to = b.to_loc || c.funeral_home;
-    if (!loc(from) || !loc(to)) throw new AppError(400, 'INVALID_REFERENCE', 'Set the place of death and the morgue first.');
+    if (!loc(from)) throw new AppError(409, 'PLACE_NOT_PINNED', 'The place of death is not on the map yet. Ask the family to share their location, paste a Google Maps link, or the SFR\'s position on arrival will set it.');
+    if (!loc(to)) throw new AppError(400, 'MORGUE_REQUIRED', 'Choose the morgue first (activate the case).');
     const wanted = b.wanted_at ? parseTime(b.wanted_at, 'time wanted at the place of death') : ctx.now + 45 * MIN;
     if (wanted < ctx.now - 30 * MIN) throw new AppError(400, 'PAST_DATE', 'The time wanted is in the past.');
     const id = rid('TR'); D.insert('transfer_requests', { id, case_id: caseId, from_loc: from, to_loc: to, wanted_at: wanted, note: b.note ? String(b.note).slice(0, 500) : null, status: 'Requested', requested_by: ctx.user.username, requested_at: ctx.now });
@@ -203,6 +203,49 @@ function cancelRequest(ctx, reqId, reason) {
     D.audit(ctx, 'Transfer request', reqId, 'Cancelled', null, null, reason); sse.change('case', c.id); return { ok: true };
   });
 }
+/* ---------- pinning the place of death on the map (the telephonist only has an address) ---------- */
+function pinPlace(ctx, c, xy, source) {
+  const sh = D.J(c.call_sheet, {}), kind = { Residence: 'Private residence', Hospital: 'Hospital', Clinic: 'Private clinic', 'Home of rest': 'Nursing home' }[sh.place_kind] || 'Private residence';
+  const name = ((sh.place_kind || 'Residence') + ' — ' + (sh.deceased_address || c.death_address || sh.contact_address || c.id)).slice(0, 120);
+  const id = rid('LOC'); D.insert('locations', { id, name, type: kind, lat: xy.lat, lng: xy.lng, address: c.death_address || sh.deceased_address || null, access: sh.place_detail || null, geofence_m: 150, branch_id: c.branch_id });
+  D.update('cases', c.id, { loc_deceased: id, loc_token: null });
+  D.audit(ctx, 'Funeral case', c.id, 'Place of death pinned on the map', null, { location: id, source, lat: xy.lat, lng: xy.lng });
+  if (c.sales_by) N.notify({ userId: c.sales_by, title: 'Place of death pinned — ' + c.id, body: 'From ' + source + '.', link: 'case:' + c.id, dedupe: 'pin:' + id });
+  if (c.sfr_id && !/SFR/.test(source)) notifyEmp(c.sfr_id, 'Place of death on the map — ' + c.id, name, 'case:' + c.id);
+  sse.change('case', c.id); return id;
+}
+function setPlace(ctx, caseId, b) {
+  return D.tx(() => {
+    const c = getCase(caseId); ctx.scope(c.branch_id, c.entity_id);
+    if (b.loc_deceased) { if (!loc(b.loc_deceased)) throw new AppError(400, 'INVALID_REFERENCE', 'Unknown place'); D.update('cases', c.id, { loc_deceased: b.loc_deceased }); D.audit(ctx, 'Funeral case', c.id, 'Place of death set from the list', { location: c.loc_deceased }, { location: b.loc_deceased }); sse.change('case', c.id); return { ok: true, id: b.loc_deceased }; }
+    const xy = coords(b.map); if (!xy) throw new AppError(400, 'COORDINATES', 'This link has no map position. In Google Maps, open the pin the family sent and copy the link from the address bar, or paste "latitude, longitude".');
+    return { ok: true, id: pinPlace(ctx, c, xy, 'a map link entered by ' + ctx.user.username) };
+  });
+}
+/** A secure link the family opens on their phone to share where they are (sent from the staff member's WhatsApp). */
+function locationRequest(ctx, caseId, base) {
+  return D.tx(() => {
+    const c = getCase(caseId); ctx.scope(c.branch_id, c.entity_id);
+    const token = require('crypto').randomBytes(18).toString('base64url'), url = base + '/loc/' + token, sh = D.J(c.call_sheet, {});
+    D.update('cases', c.id, { loc_token: token, loc_token_exp: ctx.now + 2 * DAY });
+    D.audit(ctx, 'Funeral case', c.id, 'Location request link created', null, null);
+    const digits = String(sh.tel1 || c.caller_phone || '').replace(/[^\d]/g, ''), intl = digits.length === 7 || digits.length === 8 ? '230' + digits : digits;
+    const text = 'Elie & Sons: to help our team find you, please open this link and tap "Share my location": ' + url;
+    return { url, expires: ctx.now + 2 * DAY, whatsapp: intl ? 'https://wa.me/' + intl + '?text=' + encodeURIComponent(text) : null, sms: intl ? 'sms:+' + intl + '?body=' + encodeURIComponent(text) : null, text };
+  });
+}
+/** Public (no sign-in): the family's phone sends its position once; the link expires after 48 hours or once used. */
+function sharedLocation(token, b) {
+  return D.tx(() => {
+    const c = token && D.one('SELECT * FROM cases WHERE loc_token=?', String(token));
+    if (!c || !c.loc_token_exp || c.loc_token_exp < Date.now()) throw new AppError(404, 'LINK_EXPIRED', 'This link has expired or was already used. Please call Elie & Sons.');
+    if (!b) return { ok: true };
+    const lat = num(b.lat, 'latitude', { min: -90, max: 90 }), lng = num(b.lng, 'longitude', { min: -180, max: 180 });
+    const sys = { user: { id: 'family', username: 'family (shared link)', role: 'public' }, now: Date.now() };
+    if (c.loc_deceased) { D.update('cases', c.id, { loc_token: null }); D.audit(sys, 'Funeral case', c.id, 'Family shared a location (place already set)', null, { lat, lng, acc: b.acc }); N.notify({ role: 'Sales Officer', title: 'Family shared a location — ' + c.id, body: 'The place was already set; check it: ' + lat.toFixed(5) + ', ' + lng.toFixed(5), link: 'case:' + c.id }); return { ok: true }; }
+    pinPlace(sys, c, { lat, lng }, 'the family\'s phone (shared link, accuracy ' + Math.round(b.acc || 0) + ' m)'); return { ok: true };
+  });
+}
 /* ---------- 5. SFR time-in / time-out at the place of death (from the phone; offline-capable through the event queue) ---------- */
 function sfrVisit(ctx, empId, caseId, kind, at, gps) {
   const c = getCase(String(caseId || ''));
@@ -212,6 +255,7 @@ function sfrVisit(ctx, empId, caseId, kind, at, gps) {
   const dist = gps && gps.lat != null && place ? Math.round(require('../util').hav({ lat: +gps.lat, lng: +gps.lng }, place) * 1000) : null;
   if (kind === 'in') {
     if (open) return { ok: true, already: true };
+    if (!place && gps && gps.lat != null && (gps.acc == null || gps.acc <= 100)) { pinPlace(ctx, c, { lat: +gps.lat, lng: +gps.lng }, 'the SFR\'s position on arrival'); }
     const id = rid('SV'); D.insert('sfr_visits', { id, case_id: c.id, emp_id: empId, location_id: c.loc_deceased, time_in: at, in_lat: gps && gps.lat, in_lng: gps && gps.lng, in_dist_m: dist, device_id: ctx.device || null });
     D.audit(ctx, 'Funeral case', c.id, 'SFR time-in at the place of death', null, { emp: empId, distance_m: dist });
     N.notify({ role: 'Sales Officer', title: 'SFR arrived — ' + c.id, body: empName(empId) + ' at ' + (place ? place.name : 'the place of death') + ' ' + when(at) + (dist != null && dist > 1000 ? ' (phone ' + (dist / 1000).toFixed(1) + ' km away)' : ''), link: 'case:' + c.id, dedupe: 'sfrin:' + id });
@@ -237,7 +281,7 @@ function summary(caseId) {
   });
   return { client_type: c.client_type, client_label: TYPE_LABEL[c.client_type] || 'To sort', intake_status: c.intake_status, caller: { name: c.caller_name, phone: c.caller_phone, relation: c.caller_relation }, address: c.death_address,
     sfr: c.sfr_id ? { id: c.sfr_id, name: empName(c.sfr_id) } : null, sales_by: c.sales_by ? (D.one('SELECT username FROM users WHERE id=?', c.sales_by) || {}).username : null, activated_at: c.activated_at, activated_by: c.activated_by,
-    transfers, visits: D.all('SELECT v.*, e.name FROM sfr_visits v JOIN employees e ON e.id=v.emp_id WHERE v.case_id=? ORDER BY time_in', caseId), sheet: D.J(c.call_sheet, null), deceased: c.deceased, dod: c.dod, loc_deceased: c.loc_deceased, fs_unverified: (() => { const sh = D.J(c.call_sheet, {}); return !!(sh.fs_number && !D.one('SELECT no FROM contracts WHERE no=?', sh.fs_number)); })() };
+    transfers, visits: D.all('SELECT v.*, e.name FROM sfr_visits v JOIN employees e ON e.id=v.emp_id WHERE v.case_id=? ORDER BY time_in', caseId), sheet: D.J(c.call_sheet, null), pinned: !!loc(c.loc_deceased), place_name: (loc(c.loc_deceased) || {}).name || null, link_open: !!(c.loc_token && c.loc_token_exp > Date.now()), deceased: c.deceased, dod: c.dod, loc_deceased: c.loc_deceased, fs_unverified: (() => { const sh = D.J(c.call_sheet, {}); return !!(sh.fs_number && !D.one('SELECT no FROM contracts WHERE no=?', sh.fs_number)); })() };
 }
 /** Sales Operation lists (one per client type, plus the cases still to sort). */
 function salesQueue(ctx, q) {
@@ -258,4 +302,4 @@ function sfrCases(empId) {
     const sh = s.sheet || {}; return { id: c.id, deceased: c.deceased, client: s.client_label, intake_status: c.intake_status, contact: c.contact, caller: s.caller, tel2: sh.tel2 || null, contact_address: sh.contact_address || null, deceased_address: sh.deceased_address || null, doctor: [sh.doctor_kind, sh.doctor_name].filter(Boolean).join(' · ') || null, place: p ? { name: p.name, type: p.type, lat: p.lat, lng: p.lng, address: p.address } : null, address: c.death_address, morgue: (loc(c.funeral_home) || {}).name || null, transfers: s.transfers, visits: s.visits.filter(v => v.emp_id === empId) };
   });
 }
-module.exports = { updateCall, lookupScheme, options, SHEET_OPTIONS, CLIENT_TYPES, ACTIVE_TYPES, TYPE_LABEL, coords, createCall, sortCase, activate, requestTransfer, candidates, allocate, cancelRequest, sfrVisit, summary, salesQueue, transferQueue, sfrCases };
+module.exports = { setPlace, locationRequest, sharedLocation, updateCall, lookupScheme, options, SHEET_OPTIONS, CLIENT_TYPES, ACTIVE_TYPES, TYPE_LABEL, coords, createCall, sortCase, activate, requestTransfer, candidates, allocate, cancelRequest, sfrVisit, summary, salesQueue, transferQueue, sfrCases };
