@@ -83,7 +83,9 @@ function start(ctx, runId, empId, at, deviceId) {
   const r = getRun(runId); requireDriver(ctx, r, empId);
   if (r.status === 'Confirmed') throw new AppError(409, 'NOT_DISPATCHED', 'The run has not been dispatched yet. Contact the dispatcher.');
   requireStatus(r, ['Dispatched'], 'Starting the run');
-  O.requireEligible(runId, { phase: 'start', now: at || ctx.now }, 'Start'); // revalidated at the actual time of departure
+  const t0 = at || ctx.now, early = r.planned_start - t0;
+  if (early > 2 * HR && !D.J(r.flags, []).some(f => /^Early start authorised/.test(f))) throw new AppError(409, 'TOO_EARLY', 'This run is planned for ' + require('../util').localIso(r.planned_start).replace('T', ' ') + '. It cannot be started more than 2 hours early without the dispatcher\'s authorisation.');
+  O.requireEligible(runId, { phase: 'start', now: t0 }, 'Start'); // revalidated at the actual time of departure
   const legs = legsOf(runId);
   D.update('runs', runId, { status: 'In Progress', actual_start: at || ctx.now, primary_device: deviceId || null });
   D.update('legs', legs[0].id, { actual_dep: at || ctx.now, status: 'In progress' });
@@ -105,6 +107,13 @@ function arrive(ctx, runId, empId, seq, at, gps) {
   if (l.actual_arr) return { ok: true, already: true };
   const g = geoNote(l.to_loc, gps, at || ctx.now);
   D.update('legs', l.id, { actual_arr: at || ctx.now, arr_method: g.method, arr_gps_dist_m: g.dist, status: 'Arrived' });
+  { // arrival confirmed far from the stop with a fresh GPS fix: flag the run for review and tell the dispatcher
+    const loc = D.one('SELECT name, geofence_m FROM locations WHERE id=?', l.to_loc), lim = Math.max(1000, (loc.geofence_m || 150) + 2 * ((gps && gps.acc) || 0));
+    if (g.dist != null && g.dist > lim && !/old\)$/.test(g.method)) {
+      const fl = D.J(D.one('SELECT flags FROM runs WHERE id=?', runId).flags, []); fl.push('Arrival at ' + loc.name + ' confirmed ' + (g.dist / 1000).toFixed(1) + ' km away'); D.update('runs', runId, { flags: JSON.stringify(fl) });
+      N.notify({ role: 'Dispatcher', title: 'Arrival confirmed away from the stop — ' + runId, body: 'Leg ' + seq + ': ' + loc.name + ' confirmed ' + (g.dist / 1000).toFixed(1) + ' km from the location.', prio: 'High', link: 'run:' + runId, dedupe: 'far:' + runId + ':' + seq });
+    }
+  }
   if (gps && gps.lat != null) setPos(r.vehicle_id, gps, at || ctx.now, 'GPS', 'Phone GPS at arrival');
   else { const loc = D.one('SELECT * FROM locations WHERE id=?', l.to_loc); D.update('vehicles', r.vehicle_id, { pos_lat: loc.lat, pos_lng: loc.lng, pos_at: at || ctx.now, pos_kind: 'Manual confirmation', pos_src: 'Arrival confirmed at ' + loc.name + ' (not GPS-measured)', pos_acc: null }); }
   D.audit(ctx, 'Run', runId, 'Arrival confirmed — leg ' + seq, null, { method: g.method }); changed(r); return { ok: true, method: g.method };
@@ -144,6 +153,15 @@ function custody(ctx, runId, empId, seq, kind, data, at) {
   const id = rid('HO');
   D.insert('handovers', { id, run_id: runId, leg_id: l.id, case_id: c ? c.id : null, kind, at: at || ctx.now, location_id: l.to_loc, releasing_party: rel, receiving_party: rec, emp_id: empId, witness_emp_id: data.witnessEmpId || null, doc_ref: doc, id_method: method, scanned_code: data.scannedCode || null, id_verified: verified, exception: data.exception || null, gps_lat: data.gps && data.gps.lat, gps_lng: data.gps && data.gps.lng, gps_acc: data.gps && data.gps.acc, device_id: ctx.device || null });
   if (data.exception) N.notify({ role: 'Dispatcher', title: kind + ' exception — ' + runId, body: data.exception, prio: 'High', link: 'run:' + runId, dedupe: 'hox:' + id });
+  if (kind === 'Collection' && c) { // first collection: from the place of death; later ones: where the last handover left the deceased
+    const last = D.one("SELECT * FROM handovers WHERE case_id=? AND id<>? ORDER BY at DESC, rowid DESC LIMIT 1", c.id, id);
+    const ok = last ? last.kind === 'Handover' && last.location_id === l.to_loc : !c.loc_deceased || l.to_loc === c.loc_deceased;
+    if (!ok) {
+      const where = D.one('SELECT name FROM locations WHERE id=?', l.to_loc).name, note = 'Collected at ' + where + ' with no record of the deceased arriving there' + (last ? ' (last record: ' + last.kind.toLowerCase() + ' at ' + ((D.one('SELECT name FROM locations WHERE id=?', last.location_id) || {}).name || last.location_id) + ')' : ' (no earlier custody record)');
+      const fl = D.J(D.one('SELECT flags FROM runs WHERE id=?', runId).flags, []); fl.push(note); D.update('runs', runId, { flags: JSON.stringify(fl) });
+      ['Dispatcher', 'Operations Manager'].forEach(role => N.notify({ role, title: 'Chain of custody gap — case ' + c.id, body: note + '. Run ' + runId + '.', prio: 'High', link: 'case:' + c.id, dedupe: 'chain:' + id }));
+    }
+  }
   D.audit(ctx, 'Chain of custody', c ? c.id : runId, kind + ' verified', null, { run: runId, doc, method, rel, rec }); changed(r); return { ok: true, id };
 }
 function complete(ctx, runId, empId, data, at) {

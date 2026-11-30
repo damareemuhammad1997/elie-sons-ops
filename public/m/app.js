@@ -57,7 +57,7 @@ async function enqueue(type, runId, payload, opts) {
 /** When online, send a validation-critical action at once so a refusal is shown while the user is still on the form; offline it is queued. */
 async function sendNow(type, runId, payload) {
   if (S.online) {
-    try { const ev = { id: uid(), type, run_id: runId, emp_id: S.me.employee.id, device_id: S.deviceId, original_at: Date.now(), payload }; const res = (await api('POST', '/api/mobile/events', { events: [ev] })).results[0]; if (res.status !== 'Processed') return res.error || res.code; await refresh(true); render(); return null; }
+    try { const ev = { id: uid(), type, run_id: runId, emp_id: S.me.employee.id, device_id: S.deviceId, original_at: Date.now(), payload }; const res = (await api('POST', '/api/mobile/events', { events: [ev], device_now: Date.now() })).results[0]; if (res.status !== 'Processed') return res.error || res.code; await refresh(true); render(); return null; }
     catch (x) { if (!x.network) return x.message; S.online = false; }
   }
   await enqueue(type, runId, payload); return null;
@@ -71,7 +71,7 @@ async function sync() {
     await sendGps().catch(e => { if (e.network) throw e; });
     const todo = S.queue.filter(q => ['Pending', 'Retry', 'Sending'].includes(q.status));
     if (todo.length) {
-      const res = await api('POST', '/api/mobile/events', { events: todo.map(q => ({ id: q.id, type: q.type, run_id: q.run_id, emp_id: q.emp_id, device_id: q.device_id, original_at: q.original_at, payload: q.payload })) });
+      const res = await api('POST', '/api/mobile/events', { device_now: Date.now(), events: todo.map(q => ({ id: q.id, type: q.type, run_id: q.run_id, emp_id: q.emp_id, device_id: q.device_id, original_at: q.original_at, payload: q.payload })) });
       for (const r of res.results) {
         if (r.status === 'Processed' || r.status === 'Resolved') await DB.del('queue', r.id);            // confirmed by the server → safe to delete
         else if (r.status === 'Retry') await DB.meta('queue', r.id, { status: 'Retry', code: r.code, error: r.error, attempts: (todo.find(q => q.id === r.id) || {}).attempts + 1 });
@@ -156,7 +156,7 @@ function loginView(msg) {
 function deviceLabel() { const ua = navigator.userAgent; return (/iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android phone' : /iPad/.test(ua) ? 'iPad' : 'Browser') + ' · ' + new Date().toISOString().slice(0, 10); }
 function passwordView(forced) {
   $('#v').innerHTML = `<h1>Change password</h1>${forced ? '<p class="iss warn">Your temporary password must be changed now.</p>' : ''}<form id="pf"><label class="f">Current password</label><input name="c" type="password" required><label class="f">New password (10+ characters, upper, lower, digit)</label><input name="n" type="password" required><p class="iss bad" id="pe" hidden></p><button class="btn pri" style="margin-top:12px">Change password</button></form>`;
-  $('#pf').onsubmit = async ev => { ev.preventDefault(); try { await api('POST', '/api/auth/password', { current: ev.target.c.value, password: ev.target.n.value }); toast('Password changed.'); start(); } catch (e) { $('#pe').textContent = e.message; $('#pe').hidden = false; } };
+  $('#pf').onsubmit = async ev => { ev.preventDefault(); try { await api('POST', '/api/auth/password', { current: ev.target.c.value, password: ev.target.n.value }); if (S.me) { S.me.mustChange = false; await saveSession(); } toast('Password changed.'); start(); } catch (e) { $('#pe').textContent = e.message; $('#pe').hidden = false; } };
 }
 // Biometric unlock: a WebAuthn platform authenticator (fingerprint / face) gates opening the app on this phone.
 async function bioAvailable() { try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; } }
@@ -360,7 +360,7 @@ function odoSheet(r, point) {
 /* ---------------- chain of custody with real QR / barcode scan ---------------- */
 let cam = null;
 function stopCamera() { if (cam) { cam.stop = true; if (cam.stream) cam.stream.getTracks().forEach(t => t.stop()); cam = null; } }
-async function loadJsQR() { if (window.jsQR) return window.jsQR; await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js'; s.onload = res; s.onerror = () => rej(new Error('Scanner library could not be loaded (offline). Use the documentary check with a witness.')); document.head.appendChild(s); }); return window.jsQR; }
+async function loadJsQR() { if (window.jsQR) return window.jsQR; await new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/m/vendor/jsQR.js'; s.onload = res; s.onerror = () => rej(new Error('Scanner library could not be loaded (offline). Use the documentary check with a witness.')); document.head.appendChild(s); }); return window.jsQR; }
 async function scanCode(video, onCode) {
   cam = { stop: false }; cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }); video.srcObject = cam.stream; await video.play();
   let det = null; if ('BarcodeDetector' in window) { try { det = new BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'data_matrix'] }); } catch (e) { det = null; } }
@@ -393,7 +393,7 @@ function custodySheet(r, leg, kind) {
     const p = { seq: leg.seq, docRef: f.doc.value.trim(), releasingParty: f.rel.value.trim(), receivingParty: f.rec.value.trim(), gps: lastFix() };
     if (code) Object.assign(p, { idMethod: 'QR scan', scannedCode: code }); else Object.assign(p, { idMethod: 'Documentary check with witness', witnessEmpId: f.wit.value, exception: f.exc.value.trim() });
     if (S.online) { // custody is verified immediately when online so an ID mismatch stops the team on the spot
-      try { const ev = { id: uid(), type: kind.toLowerCase(), run_id: r.id, emp_id: S.me.employee.id, device_id: S.deviceId, original_at: Date.now(), payload: p }; const res = (await api('POST', '/api/mobile/events', { events: [ev] })).results[0]; if (res.status === 'Rejected') return err(res.error); if (res.status === 'Retry') return err(res.error); toast(kind + ' verified.'); closeSheet(); refresh(); return; }
+      try { const ev = { id: uid(), type: kind.toLowerCase(), run_id: r.id, emp_id: S.me.employee.id, device_id: S.deviceId, original_at: Date.now(), payload: p }; const res = (await api('POST', '/api/mobile/events', { events: [ev], device_now: Date.now() })).results[0]; if (res.status === 'Rejected') return err(res.error); if (res.status === 'Retry') return err(res.error); toast(kind + ' verified.'); closeSheet(); refresh(); return; }
       catch (x) { if (!x.network) return err(x.message); }
     }
     await enqueue(kind.toLowerCase(), r.id, p); toast('Saved on this phone; the identity check will be confirmed by the server when the connection returns.'); closeSheet();
@@ -483,6 +483,7 @@ ROOT.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]')
 let es;
 function stream() { if (es) es.close(); es = new EventSource('/api/stream?token=' + encodeURIComponent(S.token)); es.onmessage = m => { let d; try { d = JSON.parse(m.data); } catch (x) { return; } if (d.type === 'notification') toast('New notification'); clearTimeout(stream.t); stream.t = setTimeout(() => refresh(true).then(render), 500); }; }
 async function start() {
+  if (S.me && S.me.mustChange) return passwordView(true);
   if (!(await gate())) return;
   await loadQueue(); S.home = S.home || ((await DB.get('kv', 'home:' + S.me.employee.id)) || {}).v || null;
   for (const k of (S.home ? S.home.runs : [])) { const c = await DB.get('kv', 'run:' + S.me.employee.id + ':' + k.id); if (c) S.runs[k.id] = c.v; }

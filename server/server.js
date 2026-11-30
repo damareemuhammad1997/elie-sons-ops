@@ -11,18 +11,19 @@ const ENV = process.env.APP_ENV || 'development';
 const PUB = path.join(__dirname, '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'geolocation=(self), camera=(self), microphone=()',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'" };
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'" };
 
 function start(opts) {
   opts = opts || {};
   D.open(opts.dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data', ENV));
   if (!D.one("SELECT v FROM meta WHERE k='seeded'") && opts.seed !== false) require('./seed').seed({ env: ENV });
+  if (!process.env.APP_ENV && !opts.quiet) console.warn('[warning] APP_ENV is not set: running in DEVELOPMENT mode with demo data and demo accounts sharing one published password. Set APP_ENV=production for real use.');
   const { routes } = require('./api');
   const log = fs.createWriteStream(path.join(D.dataDir, 'access.log'), { flags: 'a' });
   const hits = new Map();
   const tlsKey = process.env.TLS_KEY, tlsCert = process.env.TLS_CERT;
   const handler = async (req, res) => {
-    const t0 = Date.now(), url = new URL(req.url, 'http://x'), ip = (process.env.TRUST_PROXY && req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const t0 = Date.now(), url = new URL(req.url, 'http://x'), ip = clientIp(req);
     req.ip = ip; Object.entries(SEC).forEach(([k, v]) => res.setHeader(k, v));
     if (ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const done = (status, body, type, extra) => { res.writeHead(status, Object.assign({ 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {})); res.end(body); log.write(JSON.stringify({ t: new Date().toISOString(), ip, m: req.method, p: url.pathname, s: status, ms: Date.now() - t0 }) + '\n'); };
@@ -37,7 +38,7 @@ function start(opts) {
       let body = {};
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) body = await readJson(req);
       let ctx = null;
-      if (!route.opts.public) { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const a = A.authenticate(tok); ctx = A.context(a.user, a.session, ip); }
+      if (!route.opts.public) { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const a = A.authenticate(tok); ctx = A.context(a.user, a.session, ip); if (a.user.must_change && !PW_CHANGE_OK.has(req.method + ' ' + route.path)) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', 'Choose a new password before continuing.'); }
       const q = Object.fromEntries(url.searchParams);
       const out = route.fn(ctx, q, body, req, Object.fromEntries(Object.entries(params).map(([k, v]) => [k, decodeURIComponent(v)])));
       if (out && out.__csv != null) return done(200, '﻿' + out.__csv, 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="' + out.__name.replace(/[^\w.-]/g, '_') + '"' });
@@ -55,6 +56,16 @@ function start(opts) {
   if (opts.scheduler !== false) require('./services/scheduler').start(60000);
   return server;
 }
+/* Client address. Behind TRUST_PROXY=N proxies, take the N-th address from the RIGHT of X-Forwarded-For: those are written by our own
+   proxies, while the left-most entry is whatever the caller chose to send (which let anyone dodge the sign-in rate limit). */
+function clientIp(req) {
+  const sock = req.socket.remoteAddress || '', hops = process.env.TRUST_PROXY ? Math.max(1, parseInt(process.env.TRUST_PROXY, 10) || 1) : 0;
+  if (!hops) return sock;
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
+  return xff.length ? xff[Math.max(0, xff.length - hops)] : sock;
+}
+/* While a password change is pending (new account or password reset by an administrator), only these calls are allowed. */
+const PW_CHANGE_OK = new Set(['GET /api/me', 'POST /api/auth/password', 'POST /api/auth/logout']);
 function readJson(req) {
   return new Promise((resolve, reject) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > 15 * 1024 * 1024) { reject(new AppError(413, 'TOO_LARGE', 'Request too large')); req.destroy(); } else ch.push(c); }); req.on('end', () => { if (!n) return resolve({}); try { resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch (e) { reject(new AppError(400, 'INVALID_JSON', 'Invalid JSON body')); } }); req.on('error', reject); });
 }

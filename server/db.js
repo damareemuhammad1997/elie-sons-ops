@@ -140,6 +140,7 @@ function migrate() {
   const cols = t => { try { return db.prepare('PRAGMA table_info(' + t + ')').all().map(c => c.name); } catch (e) { return []; } };
   const add = (t, c, def) => { const have = cols(t); if (have.length && !have.includes(c)) db.exec('ALTER TABLE ' + t + ' ADD COLUMN ' + c + ' ' + def); };
   add('expenses', 'alloc_basis', 'TEXT'); add('expenses', 'alloc', 'TEXT'); add('bookings', 'actual', 'INTEGER NOT NULL DEFAULT 0'); add('period_locks', 'exceptions', 'TEXT'); add('gps_points', 'cid', 'TEXT'); add('finance_payments', 'note', 'TEXT'); add('finance_payments', 'authorised_by', 'TEXT');
+  add('users', 'mfa_last', 'INTEGER'); add('audit_log', 'hv', 'INTEGER'); add('events', 'received_at', 'INTEGER');
   db.exec('DROP TRIGGER IF EXISTS bookings_no_overlap_ins; DROP TRIGGER IF EXISTS bookings_no_overlap_upd;');
 }
 function open(dir, file) {
@@ -148,6 +149,8 @@ function open(dir, file) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
   migrate();
   db.exec(SCHEMA);
+  db.exec('CREATE TABLE IF NOT EXISTS login_failures(user_id TEXT NOT NULL, ip TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_at INTEGER, PRIMARY KEY(user_id, ip))');
+  migrate();
   return db;
 }
 const conv = p => p.map(v => v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : (v !== null && typeof v === 'object' ? JSON.stringify(v) : v));
@@ -165,8 +168,8 @@ function tx(fn) {
   const sp = 'sp' + depth;
   if (depth === 0) db.exec('BEGIN IMMEDIATE'); else db.exec('SAVEPOINT ' + sp);
   depth++;
-  try { const r = fn(); depth--; if (depth === 0) db.exec('COMMIT'); else db.exec('RELEASE ' + sp); return r; }
-  catch (e) { depth--; try { if (depth === 0) db.exec('ROLLBACK'); else db.exec('ROLLBACK TO ' + sp + '; RELEASE ' + sp); } catch (e2) { } throw translate(e); }
+  try { const r = fn(); depth--; if (depth === 0) db.exec('COMMIT'); else db.exec('RELEASE ' + sp); flushAudit(); return r; }
+  catch (e) { depth--; try { if (depth === 0) db.exec('ROLLBACK'); else db.exec('ROLLBACK TO ' + sp + '; RELEASE ' + sp); } catch (e2) { } flushAudit(); throw translate(e); }
 }
 function translate(e) {
   if (e instanceof AppError) return e;
@@ -189,22 +192,37 @@ function nextNo(key, prefix, width) {
 }
 function setting(k, dflt) { const r = one('SELECT v FROM settings WHERE k=?', k); return r ? JSON.parse(r.v) : dflt; }
 function setSetting(k, v) { run('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', k, JSON.stringify(v)); }
-/** Append-only, hash-chained audit entry. */
+/** Append-only, hash-chained audit entry. Version 2 rows cover every stored field (user name, role, IP address and device included).
+   With AUDIT_KEY set (keep it outside the data folder and its backups) rows are version 3: an HMAC that cannot be recomputed by someone
+   who can only edit the database. Version 1 rows from earlier releases are still verified with their original formula. */
+const fieldsOf = (prev, r) => JSON.stringify([prev, r.at, r.user_id, r.username, r.role, r.entity, r.ref, r.action, r.before, r.after, r.reason, r.ip, r.device]);
+const hashV1 = (prev, r) => sha256(prev + '|' + [r.at, r.user_id, r.entity, r.ref, r.action, r.before, r.after, r.reason].join('|'));
+const hashV2 = (prev, r) => sha256(fieldsOf(prev, r));
+const hashV3 = (prev, r) => require('crypto').createHmac('sha256', process.env.AUDIT_KEY || '').update(fieldsOf(prev, r)).digest('hex');
+const hashOf = (prev, r) => r.hv === 3 ? hashV3(prev, r) : r.hv === 2 ? hashV2(prev, r) : hashV1(prev, r);
+const pendingAudit = [];
 function audit(ctx, entity, ref, action, before, after, reason) {
   const last = one('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1');
   const row = { at: (ctx && ctx.now) || Date.now(), user_id: ctx && ctx.user ? ctx.user.id : 'system', username: ctx && ctx.user ? ctx.user.username : 'system', role: ctx && ctx.user ? ctx.user.role : 'system', entity, ref: ref == null ? null : String(ref), action,
-    before: before == null ? null : JSON.stringify(before), after: after == null ? null : JSON.stringify(after), reason: reason || null, ip: ctx && ctx.ip || null, device: ctx && ctx.device || null, prev_hash: last ? last.hash : 'GENESIS' };
-  row.hash = sha256(row.prev_hash + '|' + [row.at, row.user_id, row.entity, row.ref, row.action, row.before, row.after, row.reason].join('|'));
+    before: before == null ? null : JSON.stringify(before), after: after == null ? null : JSON.stringify(after), reason: reason || null, ip: ctx && ctx.ip || null, device: ctx && ctx.device || null, prev_hash: last ? last.hash : 'GENESIS', hv: process.env.AUDIT_KEY ? 3 : 2 };
+  row.hash = hashOf(row.prev_hash, row);
   insert('audit_log', row);
 }
+/** Audit entry that must survive a rolled-back transaction (refused attempts): written now outside a transaction, else after it ends. */
+function auditAlways(ctx, entity, ref, action, before, after, reason) {
+  if (depth === 0) return audit(ctx, entity, ref, action, before, after, reason);
+  pendingAudit.push([Object.assign({}, ctx, { now: (ctx && ctx.now) || Date.now() }), entity, ref, action, before, after, reason]);
+}
+function flushAudit() { while (depth === 0 && pendingAudit.length) { const a = pendingAudit.shift(); try { audit(...a); } catch (e) { console.error('[audit]', e.message); } } }
 function verifyAuditChain() {
   let prev = 'GENESIS', n = 0;
   for (const r of db.prepare('SELECT * FROM audit_log ORDER BY id').iterate()) {
-    const h = sha256(prev + '|' + [r.at, r.user_id, r.entity, r.ref, r.action, r.before, r.after, r.reason].join('|'));
+    if (r.hv === 3 && !process.env.AUDIT_KEY) return { ok: false, brokenAt: r.id, checked: n, reason: 'AUDIT_KEY is required to verify keyed audit records' };
+    const h = hashOf(prev, r);
     if (r.prev_hash !== prev || r.hash !== h) return { ok: false, brokenAt: r.id, checked: n };
     prev = r.hash; n++;
   }
   return { ok: true, checked: n };
 }
 const J = (s, d) => { try { return s == null ? d : JSON.parse(s); } catch (e) { return d; } };
-module.exports = { open, all, one, run, insert, update, tx, nextNo, setting, setSetting, audit, verifyAuditChain, J, get db() { return db; }, get dataDir() { return dataDir; }, translate };
+module.exports = { open, all, one, run, insert, update, tx, nextNo, setting, setSetting, audit, auditAlways, verifyAuditChain, J, get db() { return db; }, get dataDir() { return dataDir; }, translate };

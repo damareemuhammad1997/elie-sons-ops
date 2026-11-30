@@ -9,7 +9,8 @@ const M = require('./engine/manage');
 const R = require('./engine/runs');
 const { ymd, at, addDays, MIN, HR, DAY, rid, localIso, dow } = require('./util');
 
-const PW = 'ElieSons2026';
+const DEMO_PW = 'ElieSons2026';
+let PW = DEMO_PW;
 const ctxFor = (username, now) => { const u = D.one('SELECT * FROM users WHERE username=?', username); return Object.assign(A.context(u, null, 'seed'), { now: now || Date.now() }); };
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const ALL_OK = items => Object.fromEntries(items.map(i => [i, 'Satisfactory']));
@@ -233,10 +234,14 @@ function operationsNow(now) {
 }
 function seed(o) {
   o = o || {}; const env = o.env || 'development';
+  // Production never uses the published demo password: the administrator's first password comes from INITIAL_ADMIN_PASSWORD
+  // or is generated, printed once on the console, and must be changed at first sign-in.
+  if (env === 'production') { PW = process.env.INITIAL_ADMIN_PASSWORD || ('Es' + require('crypto').randomBytes(9).toString('base64url') + '7'); if (!process.env.INITIAL_ADMIN_PASSWORD) console.log('[setup] Initial administrator password (shown once, change it at first sign-in): admin / ' + PW); }
   D.tx(() => master(env));
+  PW = DEMO_PW;
   if (env !== 'production') { const now = Date.now(); history(now); operationsNow(now); }
   else { D.run("UPDATE users SET active=0 WHERE username<>'admin'"); }
   D.run("INSERT INTO meta(k,v) VALUES('seeded',?)", new Date().toISOString());
   D.audit(null, 'System', 'seed', 'Reference data initialised (' + env + ')');
 }
-module.exports = { seed, simulateRun, clockOutAll, ctxFor, ALL_OK, PW };
+module.exports = { seed, simulateRun, clockOutAll, ctxFor, ALL_OK, PW: DEMO_PW };

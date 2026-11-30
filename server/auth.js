@@ -19,9 +19,9 @@ const ROLES = {
   'Super Administrator': { perms: ALL, nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'finance', 'reports', 'settings'], privileged: true },
   'Executive Management': { perms: READ.concat([P.COST_APPROVE]), nav: ['dashboard', 'operations', 'fleet', 'staff', 'finance', 'reports'], privileged: true },
   'Finance Manager': { perms: [P.DASH, P.CASE_R, P.COST_R, P.COST_APPROVE, P.FIN_R, P.FIN_W, P.BUDGET_W, P.EXP_APPROVE, P.ACCT, P.EXPORT_CONFIRM, P.PERIOD, P.REPORTS, P.RATES, P.STAFF_R, P.FLEET_R, P.ENERGY_APPROVE, P.MAINT_APPROVE, P.AUDIT], nav: ['dashboard', 'finance', 'staff', 'reports'], privileged: true },
-  'Fleet Manager': { perms: [P.DASH, P.FLEET_R, P.FLEET_W, P.DOC_VERIFY, P.DEFECT_CLEAR, P.ODO_REVIEW, P.MAINT_APPROVE, P.ENERGY_W, P.ENERGY_APPROVE, P.INCIDENT_W, P.TRACK, P.REPORTS, P.CASE_R, P.EXP_SUBMIT], nav: ['dashboard', 'fleet', 'planning', 'reports'] },
-  'Operations Manager': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.RUN_APPROVE, P.MISSION_CLOSE, P.FLEET_R, P.STAFF_R, P.TIME_W, P.TIME_SUP, P.TRACK, P.INCIDENT_W, P.REPORTS, P.ODO_REVIEW, P.DEFECT_CLEAR, P.EXP_SUBMIT, P.COST_R], nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'reports'] },
-  'Dispatcher': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.FLEET_R, P.STAFF_R, P.TRACK, P.INCIDENT_W], nav: ['dashboard', 'operations', 'planning', 'fleet'] },
+  'Fleet Manager': { perms: [P.DASH, P.FLEET_R, P.FLEET_W, P.DOC_VERIFY, P.DEFECT_CLEAR, P.ODO_REVIEW, P.MAINT_APPROVE, P.ENERGY_W, P.ENERGY_APPROVE, P.INCIDENT_W, P.TRACK, P.REPORTS, P.CASE_R, P.EXP_SUBMIT], nav: ['dashboard', 'fleet', 'planning', 'reports'], privileged: true },
+  'Operations Manager': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.RUN_APPROVE, P.MISSION_CLOSE, P.FLEET_R, P.STAFF_R, P.TIME_W, P.TIME_SUP, P.TRACK, P.INCIDENT_W, P.REPORTS, P.ODO_REVIEW, P.DEFECT_CLEAR, P.EXP_SUBMIT, P.COST_R], nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'reports'], privileged: true },
+  'Dispatcher': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.FLEET_R, P.STAFF_R, P.TRACK, P.INCIDENT_W], nav: ['dashboard', 'operations', 'planning', 'fleet'], privileged: true },
   'Funeral Coordinator': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED], nav: ['dashboard', 'operations'] },
   'HR Officer': { perms: [P.DASH, P.STAFF_R, P.STAFF_W, P.RATES, P.TIME_W, P.TIME_HR, P.PAYROLL, P.EXPORT_CONFIRM, P.REPORTS], nav: ['dashboard', 'staff', 'reports'], privileged: true },
   'Maintenance Officer': { perms: [P.DASH, P.FLEET_R, P.FLEET_W, P.DEFECT_CLEAR, P.ODO_REVIEW, P.INCIDENT_W], nav: ['dashboard', 'fleet'] },
@@ -42,27 +42,40 @@ function passwordPolicy(pw) { if (!pw || pw.length < 10 || !/[A-Z]/.test(pw) || 
 function b32dec(s) { const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = '', out = []; for (const c of s.replace(/=+$/, '').toUpperCase()) { const v = a.indexOf(c); if (v < 0) continue; bits += v.toString(2).padStart(5, '0'); } for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2)); return Buffer.from(out); }
 function b32enc(buf) { const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); let o = ''; for (let i = 0; i < bits.length; i += 5) o += a[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)]; return o; }
 function totp(secret, t) { const c = Math.floor((t || Date.now()) / 30000), b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(c)); const h = crypto.createHmac('sha1', b32dec(secret)).update(b).digest(); const o = h[19] & 15; return String(((h.readUInt32BE(o) & 0x7fffffff) % 1e6)).padStart(6, '0'); }
-function checkTotp(secret, code) { const n = Date.now(); return [-30000, 0, 30000].some(d => totp(secret, n + d) === String(code || '').trim()); }
+/** Returns the 30-second step the code belongs to (for replay protection), or 0 when the code is wrong. */
+function totpStep(secret, code, after) { const n = Date.now(), c = String(code || '').trim(); for (const d of [-30000, 0, 30000]) { const step = Math.floor((n + d) / 30000); if (step > (after || 0) && totp(secret, n + d) === c) return step; } return 0; }
+function checkTotp(secret, code) { return totpStep(secret, code) > 0; }
+const envFlag = v => /^(1|true|yes|on)$/i.test(String(v || '').trim());
 
 const IDLE = { erp: 30 * MIN, mobile: 12 * HR };
 function login({ username, password, otp, kind, deviceId, deviceLabel, platform, ip }) {
   const u = D.one('SELECT * FROM users WHERE username=?', String(username || '').trim().toLowerCase());
   const fail = () => new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect username or password.');
   if (!u || !u.active) throw fail();
-  if (u.locked_until > Date.now()) throw new AppError(423, 'LOCKED', 'Account temporarily locked after repeated failed sign-ins. Try again later or contact an administrator.');
+  // Lock-out is per account AND address: failures from one address no longer lock the account for everyone (an attacker could keep
+  // the administrator locked). A much higher account-wide threshold still stops attempts spread over many addresses.
+  const from = String(ip || 'unknown'), lf = D.one('SELECT * FROM login_failures WHERE user_id=? AND ip=?', u.id, from);
+  if ((lf && lf.locked_until > Date.now()) || u.locked_until > Date.now()) throw new AppError(423, 'LOCKED', 'Account temporarily locked after repeated failed sign-ins. Try again later or contact an administrator.');
   if (!checkPassword(password || '', u.pass_hash)) {
-    const f = u.failed + 1; D.run('UPDATE users SET failed=?, locked_until=? WHERE id=?', f, f >= 5 ? Date.now() + 15 * MIN : 0, u.id);
-    D.audit({ user: { id: u.id, username: u.username, role: u.role }, ip }, 'Security', u.username, 'Failed sign-in', null, { attempts: f }); throw fail();
+    const f = (lf && lf.last_at > Date.now() - 15 * MIN ? lf.failed : 0) + 1;
+    D.run('INSERT INTO login_failures(user_id, ip, failed, locked_until, last_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id, ip) DO UPDATE SET failed=excluded.failed, locked_until=excluded.locked_until, last_at=excluded.last_at', u.id, from, f, f >= 5 ? Date.now() + 15 * MIN : 0, Date.now());
+    const total = u.failed + 1; D.run('UPDATE users SET failed=?, locked_until=? WHERE id=?', total, total >= 50 ? Date.now() + 15 * MIN : 0, u.id);
+    D.audit({ user: { id: u.id, username: u.username, role: u.role }, ip }, 'Security', u.username, 'Failed sign-in', null, { attempts: f, accountAttempts: total }); throw fail();
   }
   const role = ROLES[u.role]; kind = kind === 'mobile' ? 'mobile' : 'erp';
   if (kind === 'erp' && !role.nav.length) throw new AppError(403, 'USE_MOBILE', 'Your role uses the Fleet Connect mobile app.');
   if (kind === 'mobile' && !role.perms.includes(P.MOBILE)) throw new AppError(403, 'NOT_FIELD_ROLE', 'Your role does not use the mobile app.');
-  const mfaRequired = D.setting('mfa_required', false) && role.privileged;
+  // MFA_REQUIRED in the environment overrides the stored setting (it was documented but ignored before).
+  const mfaOn = process.env.MFA_REQUIRED != null && process.env.MFA_REQUIRED !== '' ? envFlag(process.env.MFA_REQUIRED) : D.setting('mfa_required', false);
+  const mfaRequired = mfaOn && role.privileged;
   if (u.mfa_secret || mfaRequired) {
     if (!u.mfa_secret) throw new AppError(403, 'MFA_ENROLMENT_REQUIRED', 'Multifactor authentication must be enrolled by an administrator before you can sign in.');
     if (!otp) throw new AppError(401, 'MFA_REQUIRED', 'Enter the 6-digit code from your authenticator app.');
-    if (!checkTotp(u.mfa_secret, otp)) throw new AppError(401, 'MFA_INVALID', 'Invalid authenticator code.');
+    const step = totpStep(u.mfa_secret, otp, u.mfa_last || 0);
+    if (!step) throw new AppError(401, 'MFA_INVALID', 'Invalid or already used authenticator code.');
+    D.run('UPDATE users SET mfa_last=? WHERE id=?', step, u.id);
   }
+  D.run('DELETE FROM login_failures WHERE user_id=?', u.id);
   D.run('UPDATE users SET failed=0, locked_until=0 WHERE id=?', u.id);
   let dev = null;
   if (kind === 'mobile') {
@@ -76,7 +89,7 @@ function login({ username, password, otp, kind, deviceId, deviceLabel, platform,
   D.audit({ user: u, ip, device: dev && dev.id }, 'Security', u.username, 'Signed in (' + kind + ')', null, null);
   return { token, user: publicUser(u), deviceId: dev && dev.id, mustChange: !!u.must_change };
 }
-function publicUser(u) { const r = ROLES[u.role] || { perms: [], nav: [] }; const e = u.employee_id && D.one('SELECT id,name,roles,branch_id FROM employees WHERE id=?', u.employee_id); return { id: u.id, username: u.username, role: u.role, employee: e ? { id: e.id, name: e.name, roles: D.J(e.roles, []) } : null, perms: r.perms, nav: r.nav, readOnly: !!r.readOnly, entityScope: u.entity_scope, branchScope: u.branch_scope }; }
+function publicUser(u) { const r = ROLES[u.role] || { perms: [], nav: [] }; const e = u.employee_id && D.one('SELECT id,name,roles,branch_id FROM employees WHERE id=?', u.employee_id); return { id: u.id, username: u.username, role: u.role, mustChange: !!u.must_change, employee: e ? { id: e.id, name: e.name, roles: D.J(e.roles, []) } : null, perms: r.perms, nav: r.nav, readOnly: !!r.readOnly, entityScope: u.entity_scope, branchScope: u.branch_scope }; }
 function authenticate(token) {
   if (!token) throw new AppError(401, 'UNAUTHENTICATED', 'Sign in required.');
   const s = D.one('SELECT * FROM sessions WHERE token_hash=?', sha256(token));
@@ -95,8 +108,8 @@ function context(u, s, ip) {
   const ctx = {
     user: u, session: s, ip, device: s && s.device_id, now: Date.now(), role: u.role, readOnly: !!role.readOnly, empId: u.employee_id,
     can: p => perms.has(p),
-    need(p, what) { if (!perms.has(p)) { D.audit(ctx, 'Security', u.username, 'Permission denied', null, { permission: p, what: what || null }); throw new AppError(403, 'FORBIDDEN', 'Your role (' + u.role + ') is not permitted to ' + (what || p) + '.'); } },
-    write(p, what) { if (role.readOnly) { D.audit(ctx, 'Security', u.username, 'Write denied (read-only role)', null, { permission: p }); throw new AppError(403, 'READ_ONLY', 'Read-only users cannot change or approve records.'); } ctx.need(p, what); },
+    need(p, what) { if (!perms.has(p)) { D.auditAlways(ctx, 'Security', u.username, 'Permission denied', null, { permission: p, what: what || null }); throw new AppError(403, 'FORBIDDEN', 'Your role (' + u.role + ') is not permitted to ' + (what || p) + '.'); } },
+    write(p, what) { if (role.readOnly) { D.auditAlways(ctx, 'Security', u.username, 'Write denied (read-only role)', null, { permission: p }); throw new AppError(403, 'READ_ONLY', 'Read-only users cannot change or approve records.'); } ctx.need(p, what); },
     inScope(branchId, entityId) {
       if (branches && branchId && !branches.includes(branchId)) return false;
       if (entities) { const ent = entityId || (branchId && (D.one('SELECT entity_id FROM branches WHERE id=?', branchId) || {}).entity_id); if (ent && !entities.includes(ent)) return false; }
@@ -107,4 +120,4 @@ function context(u, s, ip) {
   };
   return ctx;
 }
-module.exports = { P, ROLES, hashPassword, checkPassword, passwordPolicy, totp, checkTotp, b32enc, login, authenticate, context, publicUser };
+module.exports = { P, ROLES, hashPassword, checkPassword, passwordPolicy, totp, checkTotp, totpStep, envFlag, b32enc, login, authenticate, context, publicUser };

@@ -135,15 +135,20 @@ $('#loginForm').onsubmit = async ev => {
   try {
     const r = await api('POST', '/api/auth/login', { username: f.username.trim(), password: f.password, otp: f.otp || undefined, kind: 'erp' });
     S.token = r.token; try { sessionStorage.setItem('es-erp-token', r.token); } catch (e) { }
-    ev.target.reset(); $('#otpRow').hidden = true; await boot(); if (r.mustChange) changePassword(true);
+    ev.target.reset(); $('#otpRow').hidden = true; await boot();
   } catch (e) { if (e.code === 'MFA_REQUIRED' || e.code === 'MFA_INVALID') { $('#otpRow').hidden = false; ev.target.otp.focus(); } $('#loginErr').textContent = e.message; }
 };
-ACT.logout = async () => { try { await api('POST', '/api/auth/logout'); } catch (e) { } signedOut('Signed out.'); };
-function changePassword(forced) { ask(forced ? 'Change your temporary password' : 'Change password', [{ k: 'current', l: 'Current password', t: 'password', req: true }, { k: 'password', l: 'New password', t: 'password', req: true, help: 'At least 10 characters with upper case, lower case and a digit.' }], 'Change password', v => api('POST', '/api/auth/password', v), { ok: 'Password changed.' }); }
+ACT.logout = async () => { closeModal(); try { await api('POST', '/api/auth/logout'); } catch (e) { } signedOut('Signed out.'); };
+function changePassword(forced) {
+  ask(forced ? 'Change your temporary password' : 'Change password', [{ k: 'current', l: 'Current password', t: 'password', req: true }, { k: 'password', l: 'New password', t: 'password', req: true, help: 'At least 10 characters with upper case, lower case and a digit.' }], 'Change password', v => api('POST', '/api/auth/password', v),
+    forced ? { intro: '<p class="iss warn">Your password was issued by an administrator. Choose your own before continuing.</p>', done: () => { toast('Password changed.'); boot(); } } : { ok: 'Password changed.' });
+  if (forced) { const c = $('#askF [data-act=closeModal]'); if (c) { c.dataset.act = 'logout'; c.textContent = T('Sign out'); } }
+}
 ACT.password = () => changePassword(false);
 
 async function boot() {
   try { S.me = await api('GET', '/api/me'); } catch (e) { return signedOut(e.status === 401 ? '' : e.message); }
+  if (S.me.mustChange) { $('#login').hidden = true; $('#app').hidden = true; return changePassword(true); }
   if (!S.me.nav.length) { await api('POST', '/api/auth/logout').catch(() => { }); return signedOut('Field staff accounts use the Fleet Connect mobile app (/m/).'); }
   S.ref = await api('GET', '/api/ref');
   $('#login').hidden = true; $('#app').hidden = false;
@@ -249,7 +254,14 @@ function caseSummary(d, k) {
   <div class="sumstrip">${cell('Vehicle (standard rate)', rs(sumL(c => c.vehicleStandard && c.vehicleStandard.cost)))}${cell('Energy', rs(sumL(c => c.energy && c.energy.cost)))}${cell('Labour', sumL(c => c.labourTotal) || sumL(c => (c.labour || []).reduce((t, l) => t + (l.total || 0), 0)) ? rs(sumL(c => c.labourTotal)) : '—')}${cell('Expenses on runs', rs(sumL(c => c.expenses && c.expenses.total)))}${cell('Mission / shared expenses', rs(other))}${cell('Outstanding approvals', (st.pendingOperationalApprovals || []).length + ' runs · ' + (st.pendingFinancialApprovals || []).length + ' expenses' + ((st.adjustmentsAwaitingReapproval || []).length ? ' · ' + st.adjustmentsAwaitingReapproval.length + ' adjustments' : ''))}</div>
   ${(st.outstandingRuns || []).length ? `<div class="iss warn">Not fully costed: ${st.outstandingRuns.length} run(s) still to be carried out (${st.outstandingRuns.map(runLink).join(', ')}).</div>` : ''}`;
 }
-function auditTable(rows) { return tbl([['When', a => fdt(a.at)], ['User', a => E(a.username) + ' <span class="note">' + E(a.role || '') + '</span>'], ['Record', a => E(a.entity) + ' ' + E(a.ref)], ['Action', a => E(a.action)], ['Change', a => `<span class="small">${a.before ? 'before ' + E(a.before) + '<br>' : ''}${a.after ? 'after ' + E(a.after) : ''}</span>`], ['Reason', a => E(a.reason || '')]], rows); }
+/* History values: timestamps (milliseconds) are shown as dates and times instead of raw numbers such as 1796292000000. */
+function changeText(json) {
+  let v; try { v = JSON.parse(json); } catch (e) { return E(json); }
+  const show = x => typeof x === 'number' && x > 946684800000 && x < 4102444800000 ? fdt(x) : x && typeof x === 'object' ? JSON.stringify(x) : String(x);
+  if (v && typeof v === 'object' && !Array.isArray(v)) return Object.entries(v).map(([k, x]) => E(k) + ': ' + E(show(x))).join(', ');
+  return E(show(v));
+}
+function auditTable(rows) { return tbl([['When', a => fdt(a.at)], ['User', a => E(a.username) + ' <span class="note">' + E(a.role || '') + '</span>'], ['Record', a => E(a.entity) + ' ' + E(a.ref)], ['Action', a => E(a.action)], ['Change', a => `<span class="small">${a.before ? 'before ' + changeText(a.before) + '<br>' : ''}${a.after ? 'after ' + changeText(a.after) : ''}</span>`], ['Reason', a => E(a.reason || '')]], rows); }
 ACT.caseEdit = () => { const c = S.case; ask('Amend case ' + c.id, [{ k: 'contract_no', l: 'Contract number', v: c.contract_no }, can('deceased.read') && { k: 'deceased', l: 'Name of deceased', v: c.deceased }, { k: 'contact', l: 'Family contact', v: c.contact }, { k: 'service_type', l: 'Service type', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only', 'Emergency'], v: c.service_type }, { k: 'funeral_at', l: 'Funeral date & time', t: 'datetime', v: c.funeral_at ? ES.localIso(c.funeral_at) : '' }, { k: 'instructions', l: 'Instructions', t: 'textarea', v: c.instructions, w: 'w3' }, { k: 'reason', l: 'Reason for amendment', req: true, w: 'w3' }], 'Save amendment', b => api('PATCH', '/api/cases/' + c.id, b), { ok: 'Case amended. Changes to timings do not move runs — reschedule the affected runs.' }); };
 ACT.closeMission = d => ask('Close mission ' + d.id, [{ k: 'note', l: 'Closing note', t: 'textarea', w: 'w3' }], 'Close mission', b => api('POST', '/api/missions/' + d.id + '/close', b), { intro: '<p class="note">The server checks that every run is approved or resolved and that custody is complete.</p>' });
 

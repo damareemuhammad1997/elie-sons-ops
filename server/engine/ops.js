@@ -35,7 +35,7 @@ function firstLoc(runId) { const l = D.one('SELECT from_loc FROM legs WHERE run_
 /* ---------- bookings: the database rejects overlaps ---------- */
 function bookingWindow(r) {
   const start = (r.actual_start || r.planned_start) - (r.actual_start ? 0 : r.prep_min * MIN);
-  const end = Math.max(r.actual_end || 0, r.planned_end) + r.clean_min * MIN;
+  const end = (r.actual_end || r.planned_end) + r.clean_min * MIN; // a run finished early releases its vehicle at the actual end
   return [start, end];
 }
 function conflictsFor(kind, resource, a, b, exceptRef) {
@@ -70,7 +70,8 @@ function syncBookings(runId) {
   if (r.vehicle_id && r.status !== 'Suspended') ins('vehicle', r.vehicle_id, a, b, null, real);
   if (r.vehicle_id && r.status === 'Suspended') ins('vehicle', r.vehicle_id, a, (r.suspended_at || a + MIN), null, true);
   for (const s of D.all('SELECT * FROM run_staff WHERE run_id=?', runId)) {
-    const end = s.released_at || s.left_at || s.planned_to, start = s.joined_at || s.planned_from;
+    let end = s.released_at || s.left_at || s.planned_to; const start = s.joined_at || s.planned_from;
+    if (r.actual_end && end > r.actual_end + r.clean_min * MIN) end = Math.max(start + MIN, r.actual_end + r.clean_min * MIN); // released at the actual end
     if (end > start) ins('employee', s.emp_id, start, end, null, real && !!s.joined_at);
   }
   if (affected.length) {
@@ -205,10 +206,22 @@ function missionStatus(missionId, ctx) {
   if (m.case_id) caseStatus(m.case_id, ctx);
   return D.one('SELECT * FROM missions WHERE id=?', missionId);
 }
+function custodyGaps(c) {
+  const gaps = [], name = id => (D.one('SELECT name FROM locations WHERE id=?', id) || {}).name || id;
+  if (c.loc_deceased && !D.one("SELECT 1 FROM handovers WHERE case_id=? AND kind='Collection' AND location_id=?", c.id, c.loc_deceased)) gaps.push('No verified collection from the place of death (' + name(c.loc_deceased) + ')');
+  if (/Burial|Cremation/i.test(c.service_type || '') && c.cemetery && !D.one("SELECT 1 FROM handovers WHERE case_id=? AND kind='Handover' AND location_id=?", c.id, c.cemetery)) gaps.push('No verified handover at the ' + (/Cremation/i.test(c.service_type) ? 'crematorium' : 'cemetery') + ' (' + name(c.cemetery) + ')');
+  return gaps;
+}
 function caseStatus(caseId, ctx) {
   const c = D.one('SELECT * FROM cases WHERE id=?', caseId), ms = D.all("SELECT status FROM missions WHERE case_id=? AND status<>'Cancelled'", caseId);
   let st = c.status;
-  if (ms.length && ms.every(m => m.status === 'Closed')) st = 'Closed';
+  if (ms.length && ms.every(m => m.status === 'Closed')) {
+    // A case is closed only with the chain of custody complete: collected from the place of death and, for a burial or
+    // cremation, handed over at the cemetery or crematorium. Otherwise it stays Completed and the Operations Manager is told.
+    const gaps = custodyGaps(c);
+    if (gaps.length) { st = 'Completed'; require('../services/notify').notify({ role: 'Operations Manager', title: 'Case ' + caseId + ' cannot close', body: gaps.join('; ') + '.', prio: 'High', link: 'case:' + caseId, dedupe: 'casegap:' + caseId + ':' + gaps.join('|') }); }
+    else st = 'Closed';
+  }
   else if (ms.length && ms.every(m => ['Approved', 'Closed'].includes(m.status))) st = 'Completed';
   else if (ms.some(m => ['In Progress', 'Completed', 'Approved', 'Closed'].includes(m.status))) st = 'In progress';
   else if (ms.length) st = 'Planned';
@@ -241,4 +254,4 @@ function notifyEmp(ctx, empId, title, body, prio, link, dedupe) {
   const u = D.one("SELECT id FROM users WHERE employee_id=? AND active=1 ORDER BY CASE WHEN role IN ('Driver','Funeral Assistant','Team Leader') THEN 0 ELSE 1 END LIMIT 1", empId); if (!u) return;
   require('../services/notify').notify({ userId: u.id, title, body, prio, link, dedupe });
 }
-module.exports = { RUN_TERMINAL, RUN_DONE, RUN_TRANSITIONS, recalcLegs, runKm, lastLoc, firstLoc, syncBookings, conflictsFor, eligibility, requireEligible, transition, missionStatus, caseStatus, generateTimeEntries, notifyEmp, bookingWindow };
+module.exports = { custodyGaps, RUN_TERMINAL, RUN_DONE, RUN_TRANSITIONS, recalcLegs, runKm, lastLoc, firstLoc, syncBookings, conflictsFor, eligibility, requireEligible, transition, missionStatus, caseStatus, generateTimeEntries, notifyEmp, bookingWindow };

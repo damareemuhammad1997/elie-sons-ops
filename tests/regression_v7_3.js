@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+'use strict';
+/* Version 7.3 regression tests — the defects found in the November 2026 system analysis (defects 2–22) and their fixes.
+   Runs the server on a fresh sample database in this process. Usage: node --no-warnings tests/regression_v7_3.js */
+process.env.LOGIN_RATE_LIMIT = '1000';
+const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-v73-'));
+const PW = 'ElieSons2026', TZ = 4 * 3600e3;
+const ymd = ms => new Date(ms + TZ).toISOString().slice(0, 10), iso = ms => new Date(ms + TZ).toISOString().slice(0, 16), at = (d, t) => Date.parse(d + 'T' + (t || '00:00') + ':00Z') - TZ;
+const addDays = (d, n) => ymd(at(d, '12:00') + n * 864e5), dow = d => new Date(at(d, '12:00') + TZ).getUTCDay();
+let BASE;
+const results = [];
+
+/* ---------- HTTP helpers ---------- */
+function client(token) {
+  return async (method, p, body) => {
+    const r = await fetch(BASE + p, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}), body: body === undefined ? undefined : JSON.stringify(body) });
+    const ct = r.headers.get('content-type') || ''; const j = ct.includes('json') ? await r.json() : { text: await r.text() };
+    if (!r.ok) { const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; e.code = j.code; e.details = j.details; throw e; }
+    return j;
+  };
+}
+const anon = client(null), erp = {}, mob = {};
+async function E(user) { if (!erp[user]) erp[user] = client((await anon('POST', '/api/auth/login', { username: user, password: PW, kind: 'erp' })).token); return erp[user]; }
+async function M(user) { if (!mob[user]) { const r = await anon('POST', '/api/auth/login', { username: user, password: PW, kind: 'mobile', deviceLabel: 'UAT phone ' + user, platform: 'test' }); mob[user] = { api: client(r.token), dev: r.deviceId, emp: r.user.employee.id, token: r.token }; } return mob[user]; }
+async function M2(user) { const r = await anon('POST', '/api/auth/login', { username: user, password: PW, kind: 'mobile', deviceLabel: 'UAT second phone ' + user }); return { api: client(r.token), dev: r.deviceId, emp: r.user.employee.id }; }
+const eid = () => 'uat' + crypto.randomBytes(12).toString('hex');
+async function ev(m, type, run, payload, t, id) { const e = { id: id || eid(), type, run_id: run || null, emp_id: m.emp, device_id: m.dev, original_at: t || Date.now(), payload: payload || {} }; return (await m.api('POST', '/api/mobile/events', { events: [e] })).results[0]; }
+async function refuse(promise) { try { const r = await promise; return { ok: true, r }; } catch (e) { return { ok: false, status: e.status, code: e.code, msg: e.message, details: e.details }; } }
+const ALL_OK = items => Object.fromEntries(items.map(i => [i, 'Satisfactory']));
+let REF;
+
+/* ---------- operation builder ---------- */
+const leg = (f, t, o) => Object.assign({ from_loc: f, to_loc: t, wait_min: 10 }, o || {});
+function run(start, vehicle, staff, legs, o) { return Object.assign({ role: 'UAT run', required_categories: [], required_staff: staff.length || 1, passengers: 0, prep_min: 10, clean_min: 10, planned_start: iso(start), vehicle_id: vehicle || null, staff: staff.map((e, i) => ({ emp_id: e, role: i === 0 ? 'Driver' : 'Funeral assistant' })), legs }, o || {}); }
+function op(runs, o) { o = o || {}; return { template: null, assign: o.assign !== false, case: o.caseId ? { id: o.caseId } : { branch_id: 'B1', deceased: o.name || 'UAT deceased (synthetic)', service_type: o.service || 'Burial' }, missions: [{ kind: o.kind || 'Funeral', name: o.mission || 'UAT mission', priority: o.priority || 'Normal', runs }] }; }
+const stdLegs = () => [leg('BASE-PL', 'H-VIC', { needs_collection: true }), leg('H-VIC', 'FH-RH', { needs_handover: true }), leg('FH-RH', 'BASE-PL')];
+
+/* ---------- driving a run through the mobile API ---------- */
+async function odoNow(v) { const d = await (await E('fleet'))('GET', '/api/vehicles/' + v); return Math.ceil(d.odometer.estimated || (d.odometer.lastVerified || {}).km || 0) + 1; }
+async function prepareRun(runId, users, opts) {
+  opts = opts || {}; const ms = []; for (const u of users) ms.push(await M(u));
+  for (const m of ms) { const h = await m.api('GET', '/api/mobile/home'); if (!h.attendance) await ev(m, 'clock_in'); await ev(m, 'ack', runId); }
+  await (await E('dispatcher'))('POST', '/api/runs/' + runId + '/transition', { to: 'Dispatched' });
+  const drv = ms[0], r = await drv.api('GET', '/api/runs/' + runId);
+  const pre = await ev(drv, 'readiness', runId, { items: ALL_OK(REF.inspection.pretrip), batteryPct: /Electric|Plug/.test(r.vehicle.power) ? 90 : undefined });
+  const km0 = await odoNow(r.vehicle_id), o1 = await ev(drv, 'odometer', runId, { point: 'start', km: km0 });
+  if (opts.noStart) return { ms, km0, r };
+  const st = await ev(drv, 'start', runId); if (st.status !== 'Processed') throw new Error('start ' + JSON.stringify(st) + JSON.stringify(pre) + JSON.stringify(o1));
+  for (const m of ms.slice(1)) if (!opts.lateJoin) await ev(m, 'join', runId);
+  return { ms, km0, r };
+}
+async function finishRun(runId, ctx, opts) {
+  opts = opts || {}; const [drv] = ctx.ms, r = await drv.api('GET', '/api/runs/' + runId), c = await (await E('ops'))('GET', '/api/cases/' + r.mission.case_id), code = c.case.internal_ref, log = [];
+  for (const l of r.legs) {
+    if (l.seq > 1) log.push(await ev(drv, 'depart', runId, { seq: l.seq }));
+    log.push(await ev(drv, 'arrive', runId, { seq: l.seq, gps: { lat: l.to_lat, lng: l.to_lng, acc: 15, at: Date.now() } }));
+    if (l.needs_collection) log.push(await ev(drv, 'collection', runId, { seq: l.seq, docRef: 'REL-' + l.seq, releasingParty: 'Hospital mortuary', receivingParty: 'Elie & Sons', idMethod: 'QR scan', scannedCode: code }));
+    if (l.needs_handover) log.push(await ev(drv, 'handover', runId, { seq: l.seq, docRef: 'TR-' + l.seq, releasingParty: 'Elie & Sons', receivingParty: 'Funeral home', idMethod: 'QR scan', scannedCode: code }));
+  }
+  log.push(await ev(drv, 'odometer', runId, { point: 'end', km: ctx.km0 + (opts.km || 42) }));
+  for (const m of ctx.ms.slice(1)) log.push(await ev(m, 'leave', runId));
+  log.push(await ev(drv, 'complete', runId, { items: ALL_OK(REF.inspection.posttrip) }));
+  return log;
+}
+
+
+async function test(ref, name, fn) {
+  let pass = false, actual;
+  try { const r = await fn(); pass = r.pass; actual = r.actual; } catch (e) { actual = 'ERROR ' + e.message + (e.code ? ' [' + e.code + ']' : ''); if (process.env.DEBUG) console.error(e); }
+  results.push({ ref, name, pass, actual }); console.log((pass ? '✓ ' : '✗ ') + ref + ' ' + name + (pass ? '' : ' → ' + actual));
+}
+async function raw(method, p, body, headers) { const r = await fetch(BASE + p, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: body === undefined ? undefined : JSON.stringify(body) }); const j = await r.json().catch(() => ({})); return { status: r.status, code: j.code, body: j }; }
+const DB = () => require('../server/db');
+const notes = (title, since) => DB().all('SELECT DISTINCT title, body, role FROM notifications WHERE title LIKE ? AND created >= ?', title + '%', since || 0);
+const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).flags, []);
+
+(async () => {
+  const srv = require('../server/server').start({ dataDir: DATA, port: 0, quiet: true, scheduler: false });
+  await new Promise(r => srv.once('listening', r)); BASE = 'http://127.0.0.1:' + srv.address().port;
+  const admin = await E('admin'), disp = await E('dispatcher'), ops = await E('ops'); REF = await admin('GET', '/api/ref');
+  const S = require('../server/services/scheduler'), A = require('../server/auth');
+
+  /* ---- sign-in and accounts (defects 2, 14) ---- */
+  await test('V73-01', 'A password reset by an administrator must be changed before anything else works', async () => {
+    const u = (await admin('GET', '/api/admin/users')).find(x => x.username === 'coordinator');
+    await admin('PATCH', '/api/admin/users/' + u.id, { password: 'TempPass2026x' });
+    const t = (await anon('POST', '/api/auth/login', { username: 'coordinator', password: 'TempPass2026x', kind: 'erp' })).token, c = client(t);
+    const me = await c('GET', '/api/me'), blocked = await refuse(c('GET', '/api/cases'));
+    await c('POST', '/api/auth/password', { current: 'TempPass2026x', password: PW });
+    const after = await refuse(c('GET', '/api/cases'));
+    return { pass: me.mustChange === true && blocked.code === 'PASSWORD_CHANGE_REQUIRED' && after.ok, actual: 'me.mustChange=' + me.mustChange + '; before change: ' + (blocked.code || 'allowed') + '; after: ' + (after.ok ? 'allowed' : after.code) };
+  });
+  await test('V73-02', 'MFA_REQUIRED in the environment is honoured for privileged roles', async () => {
+    process.env.MFA_REQUIRED = '1'; const r = await refuse(anon('POST', '/api/auth/login', { username: 'ops', password: PW, kind: 'erp' }));
+    const field = await refuse(anon('POST', '/api/auth/login', { username: 'ravi', password: PW, kind: 'mobile' })); delete process.env.MFA_REQUIRED;
+    const ok = await refuse(anon('POST', '/api/auth/login', { username: 'ops', password: PW, kind: 'erp' }));
+    return { pass: r.code === 'MFA_ENROLMENT_REQUIRED' && field.ok && ok.ok, actual: 'ops with MFA_REQUIRED=1: ' + (r.code || 'allowed') + '; driver: ' + (field.ok ? 'allowed' : field.code) + '; ops without: ' + (ok.ok ? 'allowed' : ok.code) };
+  });
+  await test('V73-03', 'Failed sign-ins from one address do not lock the account for other addresses; a forged X-Forwarded-For is ignored', async () => {
+    process.env.TRUST_PROXY = '1'; const from = ip => ({ 'X-Forwarded-For': ip }); const out = [];
+    for (let i = 0; i < 6; i++) out.push((await raw('POST', '/api/auth/login', { username: 'finance2', password: 'wrong', kind: 'erp' }, from('10.0.0.1'))).code);
+    const sameIp = await raw('POST', '/api/auth/login', { username: 'finance2', password: PW, kind: 'erp' }, from('10.0.0.1'));
+    const forged = await raw('POST', '/api/auth/login', { username: 'finance2', password: PW, kind: 'erp' }, from('10.0.0.2, 10.0.0.1')); // caller-chosen first entry, real address last
+    const other = await raw('POST', '/api/auth/login', { username: 'finance2', password: PW, kind: 'erp' }, from('10.0.0.9'));
+    delete process.env.TRUST_PROXY;
+    return { pass: out[5] === 'LOCKED' && sameIp.code === 'LOCKED' && forged.code === 'LOCKED' && other.status === 200, actual: 'attempts ' + out.join(',') + '; same address ' + sameIp.code + '; forged header ' + (forged.code || forged.status) + '; other address ' + other.status };
+  });
+  await test('V73-04', 'An authenticator code cannot be used twice', async () => {
+    const u = (await admin('GET', '/api/admin/users')).find(x => x.username === 'exec'); const r = await admin('PATCH', '/api/admin/users/' + u.id, { enrolMfa: true });
+    const secret = /secret=([A-Z2-7]+)/.exec(r.otpauth || JSON.stringify(r))[1], code = A.totp(secret);
+    const first = await refuse(anon('POST', '/api/auth/login', { username: 'exec', password: PW, otp: code, kind: 'erp' })), again = await refuse(anon('POST', '/api/auth/login', { username: 'exec', password: PW, otp: code, kind: 'erp' }));
+    await admin('PATCH', '/api/admin/users/' + u.id, { removeMfa: true });
+    return { pass: first.ok && again.code === 'MFA_INVALID', actual: 'first ' + (first.ok ? 'accepted' : first.code) + '; replay ' + (again.ok ? 'ACCEPTED' : again.code) };
+  });
+  await test('V73-05', 'Refused write attempts are kept in the audit trail and the chain still verifies', async () => {
+    const aud = await E('auditor'), c = (await admin('GET', '/api/cases'))[0];
+    const r = await refuse(aud('PATCH', '/api/cases/' + c.id, { instructions: 'x', reason: 'test' }));
+    const row = DB().one("SELECT * FROM audit_log WHERE username='auditor' AND action LIKE 'Write denied%' ORDER BY id DESC LIMIT 1"), v = await admin('GET', '/api/audit/verify');
+    return { pass: r.code === 'READ_ONLY' && !!row && row.hv >= 2 && v.ok, actual: 'refused ' + r.code + '; audit row ' + (row ? 'kept (v' + row.hv + ')' : 'MISSING') + '; chain ' + JSON.stringify(v) };
+  });
+
+  /* ---- access (defects 3, 6, 8, 15, 16, 17) ---- */
+  await test('V73-06', 'Reports: per-person pay hidden without pay access, finance reports need a finance permission, branch users get their branch', async () => {
+    const opsR = await ops('GET', '/api/reports/normal-vs-overtime'), hrR = await (await E('hr'))('GET', '/api/reports/normal-vs-overtime');
+    await admin('POST', '/api/admin/users', { username: 'opsrh', role: 'Operations Manager', password: 'TempPass2026x', branch_scope: 'B3' });
+    const t = (await anon('POST', '/api/auth/login', { username: 'opsrh', password: 'TempPass2026x', kind: 'erp' })).token; await client(t)('POST', '/api/auth/password', { current: 'TempPass2026x', password: 'OpsRose2026x' });
+    const opsrh = client(t);
+    const fleetCost = await refuse((await E('fleet'))('GET', '/api/reports/per-mission')), rh = await opsrh('GET', '/api/reports/daily-operations'), other = await refuse(opsrh('GET', '/api/reports/daily-operations?branch=B1'));
+    const opsPay = opsR.rows.some(x => 'basePay' in x), hrPay = hrR.rows.length === 0 || hrR.rows.some(x => 'basePay' in x);
+    return { pass: !opsPay && hrPay && fleetCost.code === 'FORBIDDEN' && other.code === 'OUT_OF_SCOPE' && rh.filters.branch === 'B3', actual: 'ops sees base pay: ' + opsPay + '; HR: ' + hrPay + '; fleet per-mission: ' + (fleetCost.code || 'allowed') + '; Rose-Hill manager filters ' + JSON.stringify(rh.filters) + ', other branch: ' + (other.code || 'allowed') };
+  });
+  await test('V73-07', 'Branch-limited dispatcher sees only their branch on live tracking, calendar and dashboard', async () => {
+    const rh = await E('rosehill'), veh = Object.fromEntries(REF.vehicles.map(v => [v.id, v.branch_id]));
+    const tr = await rh('GET', '/api/tracking'), cal = await rh('GET', '/api/calendar?from=' + ymd(Date.now())), dash = await rh('GET', '/api/dashboard');
+    const trOut = tr.vehicles.filter(v => veh[v.id] !== 'B3' && !v.run), calOut = cal.vehicles.filter(v => v.branch_id !== 'B3'), empOut = cal.employees.filter(e => e.branch_id && e.branch_id !== 'B3');
+    return { pass: tr.vehicles.length < REF.vehicles.length && !trOut.length && !calOut.length && !empOut.length, actual: 'tracking ' + tr.vehicles.length + '/' + REF.vehicles.length + ' vehicles; calendar vehicles outside B3: ' + calOut.length + ', employees outside B3: ' + empOut.length + '; dashboard figures ' + dash.figures.length };
+  });
+  await test('V73-08', 'Field staff: no staff list in reference data; public health check shows no details', async () => {
+    const m = await M('ravi'), ref = await m.api('GET', '/api/ref'), h = await anon('GET', '/api/health');
+    return { pass: !ref.employees && !ref.vehicles && h.status === 'ok' && !h.env && !h.version, actual: 'driver ref keys ' + Object.keys(ref).join(',') + '; health ' + JSON.stringify(h) };
+  });
+  await test('V73-09', 'Uploads: a fake HEIC is refused; a file can only be opened by its uploader or a role that sees its record', async () => {
+    const fin = await E('finance'), fake = await refuse(fin('POST', '/api/files', { mime: 'image/heic', name: 'x.heic', data: Buffer.from('this is not a picture at all').toString('base64') }));
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), f = await fin('POST', '/api/files', { mime: 'image/png', name: 'note.png', data: png.toString('base64') });
+    const other = await refuse((await E('fleet2'))('GET', '/api/files/' + f.id)), own = await refuse(fin('GET', '/api/files/' + f.id));
+    return { pass: fake.code === 'FILE_CONTENT' && other.status === 403 && own.ok, actual: 'fake HEIC ' + (fake.code || 'ACCEPTED') + '; unattached file opened by maintenance officer: ' + (other.ok ? 'ALLOWED' : other.status) + '; by uploader: ' + (own.ok ? 'allowed' : own.status) };
+  });
+
+  /* ---- live run A: FL-002, Jean-Marc driving, Fabrice assisting ---- */
+  const t0 = Math.ceil((Date.now() + 15 * 60e3) / 300e3) * 300e3;
+  const A1 = (await disp('POST', '/api/operations', op([run(t0, 'FL-002', ['E01', 'E05'], stdLegs(), { role: 'Collection' })], { name: 'V73 run A (synthetic)', kind: 'Collection', mission: 'Collection' }))).runs[0];
+  const ctxA = await prepareRun(A1, ['jeanmarc', 'fabrice']);
+  await test('V73-10', 'A driver can only record fuel for a vehicle on their own runs, and only in their own name', async () => {
+    const m = ctxA.ms[0], png = Buffer.from('ffd8ffe000104a464946', 'hex'), f = await m.api('POST', '/api/files', { mime: 'image/jpeg', name: 'r.jpg', data: png.toString('base64') });
+    const base = { at: iso(Date.now() - 600e3), supplier: 'V73 station', fuel_type: 'Diesel', litres: 20, amount: 1200, vat: 156, pay_method: 'Fuel card', receipt_ref: 'V73-' + Date.now(), fileId: f.id, emp_id: 'E02' };
+    const other = await refuse(m.api('POST', '/api/fuel', Object.assign({}, base, { vehicle_id: 'FL-007' })));
+    const own = await m.api('POST', '/api/fuel', Object.assign({}, base, { vehicle_id: 'FL-002', odo: await odoNow('FL-002') })), row = DB().one('SELECT emp_id FROM fuel_tx WHERE id=?', own.id);
+    return { pass: other.code === 'NOT_ASSIGNED' && row.emp_id === 'E01', actual: 'other vehicle: ' + (other.code || 'ACCEPTED') + '; own vehicle recorded for ' + row.emp_id + ' (asked for E02)' };
+  });
+  await test('V73-11', 'An arrival confirmed 25 km from the stop is flagged and reported', async () => {
+    const r = await ev(ctxA.ms[0], 'arrive', A1, { seq: 1, gps: { lat: -20.05, lng: 57.55, acc: 10, at: Date.now() } });
+    return { pass: r.status === 'Processed' && flagsOf(A1).some(f => /km away/.test(f)) && notes('Arrival confirmed away').length > 0, actual: r.status + '; flags ' + JSON.stringify(flagsOf(A1)) };
+  });
+  await test('V73-12', 'A phone clock 20 minutes off is flagged on the run', async () => {
+    const m = ctxA.ms[0], e = { id: eid(), type: 'collection', run_id: A1, emp_id: m.emp, device_id: m.dev, original_at: Date.now(), payload: { seq: 1, docRef: 'REL-1', releasingParty: 'Hospital', receivingParty: 'Elie & Sons', idMethod: 'QR scan', scannedCode: (await ops('GET', '/api/cases/' + (await ops('GET', '/api/runs/' + A1)).mission.case_id)).case.internal_ref } };
+    const r = (await m.api('POST', '/api/mobile/events', { events: [e], device_now: Date.now() - 20 * 60e3 })).results[0];
+    return { pass: r.status === 'Processed' && flagsOf(A1).some(f => /Phone clock 20 min behind/.test(f)), actual: r.status + ' ' + (r.code || '') + '; flags ' + JSON.stringify(flagsOf(A1)) };
+  });
+  await test('V73-13', 'Staff released from a run can no longer open it', async () => {
+    const before = await refuse(ctxA.ms[1].api('GET', '/api/runs/' + A1)); await disp('POST', '/api/runs/' + A1 + '/replace-employee', { empId: 'E05', newEmpId: 'E09', reason: 'V73: assistant called away' });
+    const after = await refuse(ctxA.ms[1].api('GET', '/api/runs/' + A1));
+    return { pass: before.ok && after.code === 'NOT_ASSIGNED', actual: 'before release ' + (before.ok ? 'allowed' : before.code) + '; after ' + (after.ok ? 'ALLOWED' : after.code) };
+  });
+  await test('V73-14', 'Tracking moves to the driver\'s new phone when the old phone has gone silent', async () => {
+    const m = ctxA.ms[0], B = await M2('jeanmarc'), pt = () => ({ cid: eid(), lat: -20.17, lng: 57.5, acc: 10, at: Date.now() });
+    const a = await m.api('POST', '/api/mobile/gps', { run_id: A1, points: [pt()] }), b1 = await refuse(B.api('POST', '/api/mobile/gps', { run_id: A1, points: [pt()] }));
+    DB().run('UPDATE gps_points SET recv_at=? WHERE run_id=?', Date.now() - 10 * 60e3, A1); // the old phone last sent 10 minutes ago
+    const b2 = await refuse(B.api('POST', '/api/mobile/gps', { run_id: A1, points: [pt()] })), back = await refuse(m.api('POST', '/api/mobile/gps', { run_id: A1, points: [pt()] }));
+    return { pass: a.accepted === 1 && b1.code === 'NOT_PRIMARY_DEVICE' && b2.ok && b2.r.accepted === 1 && back.code === 'NOT_PRIMARY_DEVICE', actual: 'old phone ' + a.accepted + '; new phone while old active: ' + (b1.code || 'accepted') + '; after 10 min silence: ' + (b2.ok ? 'accepted ' + b2.r.accepted : b2.code) + '; old phone afterwards: ' + (back.code || 'accepted') };
+  });
+  await test('V73-15', 'Late run and silent-run alerts', async () => {
+    const since = Date.now(); DB().run('UPDATE runs SET planned_end=? WHERE id=?', Date.now() - 20 * 60e3, A1); S.runAll(Date.now());
+    return { pass: notes('Run running late — ' + A1, since).length > 0, actual: 'late alerts ' + notes('Run running late', since).length };
+  });
+
+  /* ---- run B: hearse collects at the funeral home with no record of arrival there; case closing ---- */
+  const B1 = (await disp('POST', '/api/operations', op([run(t0, 'FL-001', ['E10'], [leg('BASE-PL', 'FH-RH', { needs_collection: true }), leg('FH-RH', 'CEM-BIG', { needs_handover: true }), leg('CEM-BIG', 'BASE-PL')])], { name: 'V73 run B (synthetic)' }))).runs[0];
+  const caseB = (await disp('GET', '/api/runs/' + B1)).mission.case_id; await disp('PATCH', '/api/cases/' + caseB, { loc_deceased: 'H-VIC', cemetery: 'CEM-BIG', reason: 'V73 set-up' });
+  await test('V73-16', 'Collecting where the deceased was never handed over is flagged; the case does not close without the collection from the place of death', async () => {
+    const c = await prepareRun(B1, ['yannick']), log = await finishRun(B1, c, { km: 30 }); await ev(c.ms[0], 'clock_out', null, {}, Date.now() + 60e3);
+    const flagged = flagsOf(B1).some(f => /no record of the deceased arriving/.test(f));
+    // every mission of the case closed (as after approval and mission closing) — the case must still not close without the collection from the hospital
+    const O2 = require('../server/engine/ops'), sys = { user: { id: 'system', username: 'v73', role: 'system' }, now: Date.now() };
+    DB().run("UPDATE missions SET status='Closed' WHERE case_id=?", caseB); O2.caseStatus(caseB, sys); const cs1 = DB().one('SELECT status FROM cases WHERE id=?', caseB).status;
+    DB().run("INSERT INTO handovers(id, run_id, case_id, kind, at, location_id, releasing_party, receiving_party, emp_id, doc_ref, id_method, id_verified) VALUES('HO-V73', ?, ?, 'Collection', ?, 'H-VIC', 'Hospital', 'Elie & Sons', 'E10', 'REL-V73', 'QR scan', 1)", B1, caseB, Date.now() - 86400e3);
+    O2.caseStatus(caseB, sys); const cs2 = DB().one('SELECT status FROM cases WHERE id=?', caseB).status;
+    return { pass: flagged && cs1 === 'Completed' && notes('Case ' + caseB + ' cannot close').length > 0 && cs2 === 'Closed', actual: 'run flags ' + JSON.stringify(flagsOf(B1).filter(f => /Collected/.test(f))) + '; case with missions closed but no hospital collection: ' + cs1 + '; once the collection is recorded: ' + cs2 };
+  });
+
+  /* ---- run C: planned tomorrow — early start needs authorisation; finishing early frees the vehicle ---- */
+  const tC = t0 + 3 * 3600e3;
+  const C1 = (await disp('POST', '/api/operations', op([run(tC, 'FL-009', ['E02'], [leg('BASE-PL', 'H-VIC'), leg('H-VIC', 'BASE-PL')])], { name: 'V73 run C (synthetic)' }))).runs[0];
+  await test('V73-17', 'A run cannot be started 3 hours early without the dispatcher\'s authorisation', async () => {
+    const c = await prepareRun(C1, ['ravi'], { noStart: true }); const first = await ev(c.ms[0], 'start', C1);
+    await disp('POST', '/api/runs/' + C1 + '/early-start', { reason: 'Family asked for an earlier collection' }); const second = await ev(c.ms[0], 'start', C1);
+    globalThis.ctxC = Object.assign(c, { km0: c.km0 });
+    return { pass: first.code === 'TOO_EARLY' && second.status === 'Processed', actual: 'without authorisation ' + (first.code || first.status) + '; after authorisation ' + second.status + ' ' + (second.code || '') };
+  });
+  await test('V73-18', 'A run finished early releases its vehicle at the actual end, not the planned end', async () => {
+    const c = globalThis.ctxC; await finishRun(C1, c, { km: 12 }); const r = DB().one('SELECT * FROM runs WHERE id=?', C1);
+    const bk = DB().one("SELECT MAX(end) e FROM bookings WHERE active=1 AND kind='vehicle' AND ref_id=?", C1).e;
+    return { pass: r.status === 'Completed' && bk <= r.actual_end + r.clean_min * 60e3 + 1000 && bk < r.planned_end, actual: 'status ' + r.status + '; vehicle booked until ' + iso(bk) + ' (actual end ' + iso(r.actual_end) + ', planned end ' + iso(r.planned_end) + ')' };
+  });
+
+  /* ---- run D: dispatched, never started ---- */
+  const D1 = (await disp('POST', '/api/operations', op([run(t0, 'FL-004', ['E06'], [leg('BASE-PL', 'H-JEE'), leg('H-JEE', 'BASE-PL')])], { name: 'V73 run D (synthetic)' }))).runs[0];
+  await test('V73-19', 'A dispatched run not started 10 minutes after its time alerts the dispatcher, then the Operations Manager', async () => {
+    await prepareRun(D1, ['nadeem'], { noStart: true }); const since = Date.now();
+    DB().run('UPDATE runs SET planned_start=? WHERE id=?', Date.now() - 15 * 60e3, D1); S.runAll(Date.now()); const n1 = notes('Run not started — ' + D1, since);
+    DB().run('UPDATE runs SET planned_start=? WHERE id=?', Date.now() - 40 * 60e3, D1); S.runAll(Date.now()); const n2 = notes('Run not started — ' + D1, since);
+    return { pass: n1.some(x => x.role === 'Dispatcher') && n2.some(x => x.role === 'Operations Manager'), actual: 'after 15 min: ' + n1.map(x => x.role).join(',') + '; after 40 min: ' + n2.map(x => x.role).join(',') };
+  });
+  await test('V73-20', 'A run in progress with no position at all alerts the dispatcher', async () => {
+    const since = Date.now(); const c = await M('nadeem'); await ev(c, 'start', D1);
+    DB().run('UPDATE runs SET actual_start=? WHERE id=?', Date.now() - 15 * 60e3, D1); S.runAll(Date.now());
+    return { pass: notes('No position from run ' + D1, since).length > 0, actual: 'alerts ' + notes('No position', since).length + '; run ' + DB().one('SELECT status FROM runs WHERE id=?', D1).status };
+  });
+
+  /* ---- run E: next week — acknowledgement chasing and funeral time change ---- */
+  const tE = t0 + 5 * 24 * 3600e3;
+  const E1 = (await disp('POST', '/api/operations', op([run(tE, 'FL-001', ['E10'], [leg('BASE-PL', 'FH-RH'), leg('FH-RH', 'CH-SL'), leg('CH-SL', 'BASE-PL')])], { name: 'V73 run E (synthetic)' }))).runs[0];
+  await test('V73-21', 'A run next week is not chased for acknowledgement; the same run due within the day is', async () => {
+    const r0 = DB().one('SELECT status FROM runs WHERE id=?', E1).status; if (r0 !== 'Awaiting Acknowledgement') await disp('POST', '/api/runs/' + E1 + '/transition', { to: 'Awaiting Acknowledgement' }).catch(() => { });
+    const since = Date.now(); S.runAll(Date.now() + 3 * 3600e3); const far = notes('Assignment not acknowledged', since).filter(x => x.body.includes(E1));
+    DB().run('UPDATE runs SET planned_start=? WHERE id=?', Date.now() + 3 * 3600e3, E1); S.runAll(Date.now() + 40 * 60e3); const near = notes('Assignment not acknowledged', since).filter(x => x.body.includes(E1));
+    DB().run('UPDATE runs SET planned_start=? WHERE id=?', tE, E1);
+    return { pass: far.length === 0 && near.length > 0, actual: 'status ' + DB().one('SELECT status FROM runs WHERE id=?', E1).status + '; alerts when 5 days ahead: ' + far.length + '; when 3 h ahead: ' + near.length };
+  });
+  await test('V73-22', 'Moving the funeral flags the cortège runs for rescheduling', async () => {
+    const cid = (await disp('GET', '/api/runs/' + E1)).mission.case_id;
+    await disp('PATCH', '/api/cases/' + cid, { funeral_at: iso(tE + 2 * 3600e3), reason: 'V73 set' }); const r = await disp('PATCH', '/api/cases/' + cid, { funeral_at: iso(tE + 5 * 3600e3), reason: 'Family moved the funeral' });
+    return { pass: (r.affectedRuns || []).includes(E1) && flagsOf(E1).some(f => /Funeral time changed/.test(f)), actual: 'affected ' + JSON.stringify(r.affectedRuns) + '; flags ' + JSON.stringify(flagsOf(E1)) };
+  });
+
+  const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
+  srv.close(); process.exit(ok === results.length ? 0 : 1);
+})().catch(e => { console.error(e); process.exit(1); });

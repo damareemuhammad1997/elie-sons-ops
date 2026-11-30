@@ -53,7 +53,7 @@ function handlers(ctx, ev, emp) {
   }
 }
 /** Process a batch from one device. Sorted by original time so out-of-order submission is handled. */
-function processBatch(ctx, list) {
+function processBatch(ctx, list, deviceNow) {
   if (!Array.isArray(list)) throw new AppError(400, 'INVALID', 'events must be an array');
   const emp = ctx.empId; if (!emp) throw new AppError(403, 'NO_EMPLOYEE', 'Your account is not linked to an employee.');
   const sorted = list.slice().sort((a, b) => (a.original_at || 0) - (b.original_at || 0));
@@ -75,7 +75,7 @@ function processBatch(ctx, list) {
     }
     const ectx = Object.assign({}, ctx, { now: t, mobile: true });
     try {
-      const res = D.tx(() => { const out = handlers(ectx, ev, emp); return out; });
+      const res = D.tx(() => { const out = handlers(ectx, ev, emp); if (ev.run_id) checkClock(ctx, ev, t, deviceNow); return out; });
       results.push(store(ctx, ev, prior, 'Processed', null, null, res));
     } catch (e) {
       const err = D.translate(e); const code = err.code || 'ERROR';
@@ -84,6 +84,20 @@ function processBatch(ctx, list) {
     }
   }
   return results;
+}
+/* The phone's clock sets each event's time (needed for offline work), so it is cross-checked: a phone clock more than 5 minutes
+   from the server's (sent with the batch), or a start before the run was dispatched, flags the run for the approver. */
+function checkClock(ctx, ev, t, deviceNow) {
+  const r = D.one('SELECT id, flags FROM runs WHERE id=?', ev.run_id); if (!r) return;
+  const notes = [], skew = Number.isFinite(+deviceNow) && +deviceNow > 0 ? Date.now() - +deviceNow : null;
+  if (skew != null && Math.abs(skew) > 5 * MIN) notes.push('Phone clock ' + Math.round(Math.abs(skew) / MIN) + ' min ' + (skew > 0 ? 'behind' : 'ahead of') + ' the server (' + ev.type + ' event)');
+  if (ev.type === 'start') {
+    const d = D.one("SELECT MAX(at) t FROM audit_log WHERE entity='Run' AND ref=? AND action='Status change' AND after LIKE '%Dispatched%'", r.id).t;
+    if (d && t < d - 5 * MIN) notes.push('Start time ' + require('../util').localIso(t).replace('T', ' ') + ' is before the run was dispatched (' + require('../util').localIso(d).replace('T', ' ') + ')');
+  }
+  if (!notes.length) return;
+  const fl = D.J(r.flags, []); notes.forEach(n => { if (!fl.includes(n)) fl.push(n); }); D.update('runs', r.id, { flags: JSON.stringify(fl) });
+  N.notify({ role: 'Operations Manager', title: 'Check the times recorded on run ' + r.id, body: notes.join('; '), link: 'run:' + r.id, dedupe: 'clock:' + r.id + ':' + ev.type });
 }
 function store(ctx, ev, prior, status, code, error, result) {
   const row = { device_id: ctx.device || null, user_id: ctx.user.id, emp_id: ctx.empId, type: String(ev.type), run_id: ev.run_id || null, original_at: Number(ev.original_at) || 0, received_at: Date.now(), status, code, error, result: result == null ? null : JSON.stringify(result), payload: JSON.stringify(ev.payload || {}) };
@@ -129,11 +143,27 @@ function checkPoint(p) {
   if (sp.value != null && sp.value < 0) return { error: 'Invalid speed' };
   return { lat: la.value, lng: lo.value, t: Math.round(tm.value), acc: ac.value, speed: sp.value };
 }
+/* Tracking hand-over: the run's current driver can take over tracking on a new phone (driver swap, replaced or reinstalled
+   phone) when the previous tracking phone belongs to someone no longer on the run, has been revoked, or has sent nothing
+   for 5 minutes. Otherwise the existing phone stays the single tracking source. Every hand-over is audited and reported. */
+function takeOverTracking(ctx, r, s) {
+  const deny = () => { throw new AppError(409, 'NOT_PRIMARY_DEVICE', 'Another device is the primary tracking source for this run.'); };
+  if (s.role !== 'Driver') deny();
+  const old = r.primary_device && D.one('SELECT d.id, d.revoked, u.employee_id FROM devices d LEFT JOIN users u ON u.id=d.user_id WHERE d.id=?', r.primary_device);
+  const ownerOnRun = old && old.employee_id && D.one('SELECT 1 FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL', r.id, old.employee_id);
+  const lastFix = old && D.one('SELECT MAX(recv_at) t FROM gps_points WHERE run_id=? AND device_id=?', r.id, old.id).t;
+  const silent = !lastFix || Date.now() - lastFix > 5 * 60e3;
+  const why = !old ? 'no tracking phone' : old.revoked ? 'previous phone revoked' : !ownerOnRun ? 'previous phone belongs to someone no longer on the run' : silent ? 'previous phone silent for over 5 minutes' : null;
+  if (!why) deny();
+  D.update('runs', r.id, { primary_device: ctx.device }); r.primary_device = ctx.device;
+  D.audit(ctx, 'Run', r.id, 'Tracking moved to another phone', { device: old ? old.id : null }, { device: ctx.device }, why);
+  require('./notify').notify({ role: 'Dispatcher', title: 'Tracking moved to another phone — ' + r.id, body: 'Now tracked by ' + ctx.device + ' (' + why + ').', link: 'run:' + r.id, dedupe: 'track:' + r.id + ':' + ctx.device });
+}
 function gps(ctx, body) {
   const r = D.one('SELECT * FROM runs WHERE id=?', String(body.run_id || '')); if (!r) throw new AppError(404, 'NOT_FOUND', 'Run not found');
-  const s = D.one('SELECT * FROM run_staff WHERE run_id=? AND emp_id=?', r.id, ctx.empId); if (!s) throw new AppError(403, 'NOT_ASSIGNED', 'Not assigned to this run.');
+  const s = D.one('SELECT * FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL', r.id, ctx.empId); if (!s) throw new AppError(403, 'NOT_ASSIGNED', 'Not assigned to this run.');
   if (!r.actual_start || ['Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched', 'Cancelled', 'Draft'].includes(r.status)) throw new AppError(409, 'TRACKING_NOT_AUTHORISED', 'Tracking is only authorised for a run that has started.');
-  if (r.primary_device !== ctx.device) throw new AppError(409, 'NOT_PRIMARY_DEVICE', 'Another device is the primary tracking source for this run.');
+  if (r.primary_device !== ctx.device) takeOverTracking(ctx, r, s);
   const w = trackingWindow(r), all = Array.isArray(body.points) ? body.points : [], results = [];
   return D.tx(() => {
     let stored = 0;

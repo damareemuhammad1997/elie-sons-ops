@@ -3,7 +3,8 @@
    • compliance reminders at configurable thresholds (default 90/60/30/15/7/1 days, and on expiry)
    • preventive maintenance: auto work orders + vehicle calendar block when due
    • overrun impact: active runs past planned completion → impact on next bookings + alternatives
-   • unacknowledged assignments escalation, stale GPS on active runs, licence expiry, lease instalments due */
+   • unacknowledged assignments escalation, stale GPS on active runs, licence expiry, lease instalments due
+   • runs not started 10 min after their time, runs past their end, runs with no position at all */
 const D = require('../db');
 const F = require('../engine/fleet');
 const O = require('../engine/ops');
@@ -56,6 +57,8 @@ function overruns(now) {
     const staff = D.all('SELECT * FROM run_staff WHERE run_id=? AND released_at IS NULL AND left_at IS NULL', r.id);
     const affectedE = staff.flatMap(s => O.conflictsFor('employee', s.emp_id, r.planned_end, newEnd + r.clean_min * MIN, r.id).map(c => Object.assign(c, { emp: s.emp_id })));
     try { D.tx(() => { D.update('runs', r.id, { planned_end: newEnd }); O.syncBookings(r.id); }); } catch (e) { /* conflict: keep original commitment, report impact */ }
+    const late = Math.round((now - r.planned_end) / MIN);
+    if (late >= 15 && once('late:' + r.id + ':' + Math.floor(late / 60))) { n++; N.notify({ role: 'Dispatcher', title: 'Run running late — ' + r.id, body: late + ' min past its planned end' + (r.vehicle_id ? ' (' + r.vehicle_id + ')' : '') + '. Contact the team.', prio: late >= 60 ? 'High' : 'Normal', link: 'run:' + r.id }); }
     const all = affectedV.concat(affectedE).filter(c => c.ref_type === 'run');
     if (all.length) { const key = 'overrun:' + r.id + ':' + all.map(c => c.ref_id).sort().join(','); if (once(key)) { n++; N.notify({ role: 'Dispatcher', title: 'Overrun impact — ' + r.id, body: 'Running ' + Math.round((now - r.planned_end) / MIN) + ' min late. Affects ' + [...new Set(all.map(c => c.ref_id))].join(', ') + '. Open the run to see replacement alternatives.', prio: 'High', link: 'run:' + [...new Set(all.map(c => c.ref_id))][0] }); } }
   }
@@ -65,7 +68,9 @@ function acknowledgements(now) {
   const lim = D.setting('ack_timeout_min', 15) * MIN; let n = 0;
   for (const s of D.all("SELECT s.*, r.planned_start, e.name FROM run_staff s JOIN runs r ON r.id=s.run_id JOIN employees e ON e.id=s.emp_id WHERE r.status='Awaiting Acknowledgement' AND s.ack_at IS NULL AND s.released_at IS NULL")) {
     const assigned = D.one("SELECT MAX(at) t FROM audit_log WHERE entity='Run' AND ref=? AND action='Status change'", s.run_id).t || now;
-    if (now - assigned > lim && once('ack:' + s.id + ':' + Math.floor((now - assigned) / lim))) { n++; N.notify({ role: Math.floor((now - assigned) / lim) >= 2 ? 'Operations Manager' : 'Dispatcher', title: 'Assignment not acknowledged', body: s.name + ' · run ' + s.run_id + ' (' + Math.round((now - assigned) / MIN) + ' min)', prio: 'High', link: 'run:' + s.run_id }); }
+    if (s.planned_start - now > DAY) continue; // more than a day ahead: no chasing yet
+    const base = Math.max(assigned, s.planned_start - DAY), steps = Math.floor((now - base) / lim), soon = s.planned_start - now <= 2 * HR;
+    if (now - base > lim && once('ack:' + s.id + ':' + steps)) { n++; N.notify({ role: steps >= 2 ? 'Operations Manager' : 'Dispatcher', title: 'Assignment not acknowledged', body: s.name + ' · run ' + s.run_id + ' starts ' + ymd(s.planned_start) + ' ' + hm(s.planned_start) + ' (waiting ' + Math.round((now - assigned) / MIN) + ' min)', prio: soon ? 'High' : 'Normal', link: 'run:' + s.run_id }); }
   }
   return n;
 }
@@ -73,6 +78,23 @@ function staleGps(now) {
   let n = 0;
   for (const r of D.all("SELECT r.*, v.pos_at, v.pos_kind FROM runs r JOIN vehicles v ON v.id=r.vehicle_id WHERE r.status='In Progress'")) {
     if (r.pos_kind === 'GPS' && now - r.pos_at > 5 * MIN && once('stale:' + r.id + ':' + Math.floor(r.pos_at / (30 * MIN)))) { n++; N.notify({ role: 'Dispatcher', title: 'GPS signal lost — ' + r.id, body: 'Last GPS position ' + Math.round((now - r.pos_at) / MIN) + ' min ago. Position shown as stale.', link: 'run:' + r.id }); }
+  }
+  return n;
+}
+/* A run that should have started but has not (hearse not on its way), and a run in progress that has never sent a position. */
+function noStart(now) {
+  let n = 0;
+  for (const r of D.all("SELECT * FROM runs WHERE status IN ('Assigned','Awaiting Acknowledgement','Confirmed','Dispatched') AND actual_start IS NULL AND planned_start < ?", now - 10 * MIN)) {
+    const late = Math.round((now - r.planned_start) / MIN), step = late >= 30 ? 2 : 1;
+    if (once('nostart:' + r.id + ':' + step)) { n++; N.notify({ role: step === 2 ? 'Operations Manager' : 'Dispatcher', title: 'Run not started — ' + r.id, body: 'Planned start ' + hm(r.planned_start) + ', ' + late + ' min ago (status ' + r.status + (r.vehicle_id ? ', ' + r.vehicle_id : '') + '). Contact the driver.', prio: 'High', link: 'run:' + r.id }); }
+  }
+  return n;
+}
+function noPosition(now) {
+  let n = 0;
+  for (const r of D.all("SELECT r.*, v.pos_at, v.pos_kind FROM runs r LEFT JOIN vehicles v ON v.id=r.vehicle_id WHERE r.status='In Progress' AND r.actual_start < ?", now - 10 * MIN)) {
+    const hasGps = D.one('SELECT 1 FROM gps_points WHERE run_id=? LIMIT 1', r.id);
+    if (!hasGps && once('nogps:' + r.id)) { n++; N.notify({ role: 'Dispatcher', title: 'No position from run ' + r.id, body: 'Started ' + Math.round((now - r.actual_start) / MIN) + ' min ago and no GPS position has been received. Check the phone has location turned on and the app open.', link: 'run:' + r.id }); }
   }
   return n;
 }
@@ -85,7 +107,7 @@ function leases(now) {
   }
   return n;
 }
-const JOBS = { compliance, maintenance, overruns, acknowledgements, staleGps, leases };
+const JOBS = { compliance, maintenance, overruns, acknowledgements, staleGps, noStart, noPosition, leases };
 function runAll(now) {
   now = now || Date.now(); const out = {};
   for (const [k, fn] of Object.entries(JOBS)) { const t0 = Date.now(); try { out[k] = fn(now); } catch (e) { out[k] = 'ERROR ' + e.message; console.error('[scheduler]', k, e); } D.insert('job_runs', { job: k, at: now, ms: Date.now() - t0, result: String(out[k]) }); }
