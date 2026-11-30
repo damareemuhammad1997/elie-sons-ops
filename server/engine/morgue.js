@@ -72,11 +72,18 @@ function status(c) {
   const na = /Collection only/i.test(c.service_type || '') ? ['checkin', 'prep', 'ready', 'cold_or_way', 'at_site'].filter(k => !at[k]) : []; // a collection-only service ends at the morgue
   const skipped = STAGES.filter(s => s.n > 0 && s.n < cur && !at[s.key] && !na.includes(s.key)).map(s => s.key);
   const stage = STAGES[cur];
-  return { stage: stage.n, key: stage.key, label: cur === 6 && info.where === 'cold_room' ? 'In cold room' : cur === 6 ? 'On the way to the funeral' : stage.label, since: at[stage.key] || null, skipped,
+  if (cur === 0) { const tr = D.one("SELECT status FROM transfer_requests WHERE case_id=? AND status IN ('Requested','Allocated') ORDER BY requested_at DESC LIMIT 1", c.id);
+    const planned = D.one("SELECT MIN(r.planned_start) t FROM runs r JOIN missions m ON m.id=r.mission_id WHERE m.case_id=? AND r.status<>'Cancelled'", c.id).t;
+    info.registered = !c.intake_status || c.intake_status === 'Active' ? (planned && !tr ? 'Active — collection planned ' + iso(planned) : tr ? (tr.status === 'Requested' ? 'Active — transfer requested from the QC Officer' : 'Active — transfer team allocated') : 'Active — transfer not yet requested') : c.intake_status === 'New' ? 'New call — waiting for Sales Operation' : 'Sorted by Sales' + (c.sfr_id ? ', SFR assigned' : '') + ' — not yet activated'; }
+  return { stage: stage.n, key: stage.key, label: cur === 6 && info.where === 'cold_room' ? 'In cold room' : cur === 6 ? 'On the way to the funeral' : cur === 0 ? 'Case registered — ' + info.registered.replace(/^Active — /, 'active, ') : stage.label, since: at[stage.key] || null, skipped,
     stages: STAGES.map(s => ({ n: s.n, key: s.key, label: s.label, short: s.short, at: at[s.key] || null, info: info[s.key] || null, skipped: skipped.includes(s.key), na: na.includes(s.key) })),
     morgue: ev, next: nextStep(cur, c, info), cancelled: !!info.cancelled };
 }
 function nextStep(cur, c) {
+  if (cur === 0 && c.intake_status === 'New') return 'Sales Operation: sort by client type and assign the SFR';
+  if (cur === 0 && c.intake_status === 'Assigned') return 'Sales: activate the case once the family confirms';
+  if (cur === 0 && !D.one("SELECT 1 FROM transfer_requests WHERE case_id=? AND status IN ('Requested','Allocated')", c.id) && !D.one('SELECT 1 FROM missions WHERE case_id=?', c.id)) return 'Sales: request the transfer vehicle from the QC Officer';
+  if (cur === 0 && D.one("SELECT 1 FROM transfer_requests WHERE case_id=? AND status='Requested'", c.id)) return 'QC Officer: allocate the transfer team';
   if (/Collection only/i.test(c.service_type || '') && cur >= 2 && cur < 8) return 'Release of the body to the family or the next funeral home, then close the case';
   if (cur === 0) return 'Collection run to leave for ' + (locName(c.loc_deceased) || 'the place of death');
   if (cur === 1) return 'Arrival at ' + (locName(c.funeral_home) || 'the P.A.S morgue');
@@ -143,6 +150,7 @@ function overview(ctx, q) {
   const out = [];
   for (const c of rows) {
     const s = status(c);
+    if (['Quotation', 'Not yet deceased'].includes(c.client_type) && c.intake_status !== 'Active') continue; // potential clients stay in Sales Operation
     if (!q.all && s.key === 'completed' && (s.since || 0) < since) continue;
     if (q.stage && String(s.stage) !== String(q.stage)) continue;
     out.push({ id: c.id, deceased: ctx.can('deceased.read') ? c.deceased : 'Restricted', service_type: c.service_type, branch_id: c.branch_id, funeral_at: c.funeral_at, case_status: c.status,

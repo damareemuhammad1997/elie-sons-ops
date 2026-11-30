@@ -48,6 +48,7 @@ function handlers(ctx, ev, emp) {
       return { incident: inc.id };
     }
     case 'emergency': { const e = D.one('SELECT name FROM employees WHERE id=?', emp); ['Dispatcher', 'Operations Manager'].forEach(role => N.notify({ role, title: 'EMERGENCY ASSISTANCE', body: e.name + (run ? ' · run ' + run : '') + (p.gps ? ' · last GPS ' + (+p.gps.lat).toFixed(5) + ',' + (+p.gps.lng).toFixed(5) + ' (±' + Math.round(p.gps.acc || 0) + ' m)' : ' · no GPS fix'), prio: 'High', link: run ? 'run:' + run : 'dispatch', dedupe: 'sos:' + ev.id })); D.audit(ctx, 'Emergency', emp, 'Assistance requested', null, { gps: p.gps || null }); return { ok: true }; }
+    case 'sfr_in': case 'sfr_out': return require('../engine/intake').sfrVisit(ctx, emp, p.case_id, ev.type === 'sfr_in' ? 'in' : 'out', at, p.gps);
     case 'battery': { const r = R.getRun(run); D.update('vehicles', r.vehicle_id, { battery_pct: num(p.pct, 'battery %', { min: 0, max: 100 }), battery_at: at, battery_src: 'Staff reading' }); return { ok: true }; }
     default: throw new AppError(400, 'UNKNOWN_EVENT', 'Unknown event type ' + ev.type);
   }

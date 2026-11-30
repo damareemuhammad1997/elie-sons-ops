@@ -140,7 +140,8 @@ function migrate() {
   const cols = t => { try { return db.prepare('PRAGMA table_info(' + t + ')').all().map(c => c.name); } catch (e) { return []; } };
   const add = (t, c, def) => { const have = cols(t); if (have.length && !have.includes(c)) db.exec('ALTER TABLE ' + t + ' ADD COLUMN ' + c + ' ' + def); };
   add('expenses', 'alloc_basis', 'TEXT'); add('expenses', 'alloc', 'TEXT'); add('bookings', 'actual', 'INTEGER NOT NULL DEFAULT 0'); add('period_locks', 'exceptions', 'TEXT'); add('gps_points', 'cid', 'TEXT'); add('finance_payments', 'note', 'TEXT'); add('finance_payments', 'authorised_by', 'TEXT');
-  add('users', 'mfa_last', 'INTEGER'); add('audit_log', 'hv', 'INTEGER'); add('events', 'received_at', 'INTEGER');
+  add('users', 'mfa_last', 'INTEGER');
+  [['client_type', 'TEXT'], ['intake_status', 'TEXT'], ['sfr_id', 'TEXT'], ['sales_by', 'TEXT'], ['caller_name', 'TEXT'], ['caller_phone', 'TEXT'], ['caller_relation', 'TEXT'], ['death_address', 'TEXT'], ['activated_at', 'INTEGER'], ['activated_by', 'TEXT']].forEach(([c, t]) => add('cases', c, t)); add('audit_log', 'hv', 'INTEGER'); add('events', 'received_at', 'INTEGER');
   db.exec('DROP TRIGGER IF EXISTS bookings_no_overlap_ins; DROP TRIGGER IF EXISTS bookings_no_overlap_upd;');
 }
 function open(dir, file) {
@@ -149,9 +150,13 @@ function open(dir, file) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
   migrate();
   db.exec(SCHEMA);
+  db.exec('CREATE TABLE IF NOT EXISTS transfer_requests(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), from_loc TEXT, to_loc TEXT, wanted_at INTEGER, note TEXT, status TEXT NOT NULL, requested_by TEXT, requested_at INTEGER, allocated_by TEXT, allocated_at INTEGER, run_id TEXT)');
+  db.exec('CREATE TABLE IF NOT EXISTS sfr_visits(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), emp_id TEXT NOT NULL, location_id TEXT, time_in INTEGER NOT NULL, time_out INTEGER, in_lat REAL, in_lng REAL, in_dist_m INTEGER, out_lat REAL, out_lng REAL, out_dist_m INTEGER, device_id TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS morgue_events(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), kind TEXT NOT NULL, at INTEGER NOT NULL, user_id TEXT, username TEXT, data TEXT, note TEXT); CREATE INDEX IF NOT EXISTS morgue_case ON morgue_events(case_id)');
   db.exec('CREATE TABLE IF NOT EXISTS login_failures(user_id TEXT NOT NULL, ip TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_at INTEGER, PRIMARY KEY(user_id, ip))');
   migrate();
+  // cases created before the intake process existed are treated as active cases sorted by contract
+  db.exec("UPDATE cases SET intake_status='Active', client_type=COALESCE(client_type, CASE WHEN contract_no IS NOT NULL THEN 'Scheme' ELSE 'Invoice' END) WHERE intake_status IS NULL");
   return db;
 }
 const conv = p => p.map(v => v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : (v !== null && typeof v === 'object' ? JSON.stringify(v) : v));

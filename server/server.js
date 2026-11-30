@@ -17,6 +17,12 @@ function start(opts) {
   opts = opts || {};
   D.open(opts.dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data', ENV));
   if (!D.one("SELECT v FROM meta WHERE k='seeded'") && opts.seed !== false) require('./seed').seed({ env: ENV });
+  // demo databases created before the intake roles existed get their sample staff and accounts (never in production)
+  if (ENV !== 'production' && D.one("SELECT v FROM meta WHERE k='seeded'")) {
+    const emp = (id, name, branch) => { if (!D.one('SELECT id FROM employees WHERE id=?', id)) D.insert('employees', { id, name, position: 'Funeral representative (SFR)', dept_id: 'ADM', branch_id: branch, roles: JSON.stringify(['SFR']), auth_cats: '[]', active: 1 }); };
+    emp('E13', 'Sandrine Moutia (synthetic)', 'B1'); emp('E14', 'Kishan Ramloll (synthetic)', 'B3');
+    [['platform', 'Platform Agent', null], ['sales', 'Sales Officer', null], ['planning', 'Planning Officer', null], ['sfr', 'SFR', 'E13'], ['sfr2', 'SFR', 'E14']].forEach(([u, role, e]) => { if (!D.one('SELECT id FROM users WHERE username=?', u)) D.insert('users', { id: 'U-' + u, username: u, pass_hash: A.hashPassword(require('./seed').PW), role, employee_id: e, entity_scope: '*', branch_scope: '*', active: 1, failed: 0, locked_until: 0, must_change: 0, created: Date.now() }); });
+  }
   // demo databases created before the QC Officer role existed get its sample account (never in production)
   if (ENV !== 'production' && D.one("SELECT v FROM meta WHERE k='seeded'") && !D.one("SELECT id FROM users WHERE username='qc'")) D.insert('users', { id: 'U-qc', username: 'qc', pass_hash: A.hashPassword(require('./seed').PW), role: 'QC Officer', employee_id: null, entity_scope: '*', branch_scope: '*', active: 1, failed: 0, locked_until: 0, must_change: 0, created: Date.now() });
   if (!process.env.APP_ENV && !opts.quiet) console.warn('[warning] APP_ENV is not set: running in DEVELOPMENT mode with demo data and demo accounts sharing one published password. Set APP_ENV=production for real use.');

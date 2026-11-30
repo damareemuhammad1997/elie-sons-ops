@@ -86,12 +86,14 @@ function master(env) {
   E('E10', 'Yannick Rose', 'Night driver', ['Driver'], { dept_id: 'FLT', branch_id: 'B2', licence_no: 'L-618332', licence_cat: 'B, C', licence_exp: '2027-11-02', auth_cats: JSON.stringify(['Hearse', 'Collection vehicle', 'Utility vehicle', 'Staff vehicle']) }, 'NIGHT', 175);
   E('E11', 'Anil Bhujun', 'Weekend driver', ['Driver'], { branch_id: 'B2', licence_no: 'L-702145', licence_cat: 'B', licence_exp: addDays(today, -2), auth_cats: JSON.stringify(['Hearse', 'Collection vehicle', 'Funeral support van', 'Staff vehicle']) }, 'WKND', 180);
   E('E12', 'Christopher Lim', 'Funeral assistant (part-time)', ['Funeral assistant'], { branch_id: 'B2' }, 'PT', 158);
+  E('E13', 'Sandrine Moutia (synthetic)', 'Funeral representative (SFR)', ['SFR'], { dept_id: 'ADM' }, 'DAY5', 230);
+  E('E14', 'Kishan Ramloll (synthetic)', 'Funeral representative (SFR)', ['SFR'], { dept_id: 'ADM', branch_id: 'B3' }, 'DAY5', 230);
   D.insert('leave', { id: 'LV-1', emp_id: 'E12', from_date: addDays(today, -1), to_date: addDays(today, 4), type: 'Annual leave', status: 'Approved' });
   // user accounts — individual sign-in for every person
   const U = (username, role, emp, scope) => D.insert('users', { id: 'U-' + username, username, pass_hash: A.hashPassword(PW), role, employee_id: emp || null, entity_scope: (scope || {}).e || '*', branch_scope: (scope || {}).b || '*', active: 1, failed: 0, locked_until: 0, must_change: env === 'production' ? 1 : 0, created: now });
   U('admin', 'Super Administrator'); U('exec', 'Executive Management'); U('finance', 'Finance Manager'); U('finance2', 'Finance Manager'); U('fleet', 'Fleet Manager', 'E09'); U('fleet2', 'Maintenance Officer'); U('ops', 'Operations Manager', 'E01'); U('dispatcher', 'Dispatcher', 'E07'); U('dispatcher2', 'Dispatcher');
-  U('coordinator', 'Funeral Coordinator', 'E03'); U('qc', 'QC Officer'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
-  [['jeanmarc', 'E01', 'Team Leader'], ['ravi', 'E02', 'Driver'], ['kevin', 'E04', 'Driver'], ['fabrice', 'E05', 'Funeral Assistant'], ['nadeem', 'E06', 'Driver'], ['vikash', 'E08', 'Funeral Assistant'], ['yannick', 'E10', 'Driver'], ['anil', 'E11', 'Driver'], ['chris', 'E12', 'Funeral Assistant']].forEach(x => U(x[0], x[2], x[1]));
+  U('coordinator', 'Funeral Coordinator', 'E03'); U('qc', 'QC Officer'); U('platform', 'Platform Agent'); U('sales', 'Sales Officer'); U('planning', 'Planning Officer'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
+  [['jeanmarc', 'E01', 'Team Leader'], ['ravi', 'E02', 'Driver'], ['kevin', 'E04', 'Driver'], ['fabrice', 'E05', 'Funeral Assistant'], ['nadeem', 'E06', 'Driver'], ['vikash', 'E08', 'Funeral Assistant'], ['yannick', 'E10', 'Driver'], ['anil', 'E11', 'Driver'], ['chris', 'E12', 'Funeral Assistant']].concat([['sfr', 'E13', 'SFR'], ['sfr2', 'E14', 'SFR']]).forEach(x => U(x[0], x[2], x[1]));
   // office and field accounts of the same person stay linked to the employee record, so maker-checker controls recognise them
   // contracts (mirror of the funeral contract system for integration testing)
   [['CT-88231', 'Rivière family', 'Family Plan Gold', 'Active', ['Gisèle Rivière (synthetic)']], ['CT-80455', 'Moutou family', 'Individual Plan', 'Active', ['Henri Moutou (synthetic)']], ['CT-81920', 'Desvaux family', 'Family Plan', 'Active', ['Paul Desvaux (synthetic)', 'Marie Desvaux (synthetic)']]].forEach(c => D.insert('contracts', { no: c[0], holder: c[1], scheme: c[2], status: c[3], beneficiaries: JSON.stringify(c[4]) }));
@@ -243,6 +245,18 @@ function operationsNow(now) {
   const g3 = M.generate('CREMATION', { loc_deceased: 'H-JEE', funeral_home: 'FH-RH', ceremony: 'TE-KAY', cemetery: 'CRE-PAS', branch_id: 'B1', collect_at: localIso(at(addDays(today, 1), '08:30')), funeral_at: localIso(at(addDays(today, 2), '11:00')) }, { now });
   M.commit(Object.assign(disp, { now }), { case: { deceased: 'Raymond Bhunjun (synthetic)', service_type: 'Cremation', loc_deceased: 'H-JEE', funeral_home: 'FH-RH', ceremony: 'TE-KAY', cemetery: 'CRE-PAS', branch_id: 'B1', funeral_at: localIso(at(addDays(today, 2), '11:00')) }, template: 'CREMATION', missions: g3.missions.map(m => Object.assign(m, { runs: m.runs.filter(r => !r.optional) })), assign: false });
   clockOutAll(now - 2 * HR);
+  intakeDemo(now);
+}
+/* Sample calls: one still to sort, one quotation (potential client), one active case waiting for its transfer team. */
+function intakeDemo(now) {
+  const IN = require('./engine/intake'), pf = ctxFor('platform', now - 40 * MIN), sl = ctxFor('sales', now - 30 * MIN);
+  IN.createCall(pf, { branch_id: 'B1', caller_name: 'Jacques Ah-Sue (synthetic)', caller_phone: '+230 5 711 0001', caller_relation: 'Son', deceased: 'Marcel Ah-Sue (synthetic)', dod: ymd(now), loc_deceased: 'H-SSR', notes: 'Family asks for a call back about the scheme.' });
+  const q = IN.createCall(pf, { branch_id: 'B1', caller_name: 'Priya Gopaul (synthetic)', caller_phone: '+230 5 711 0002', caller_relation: 'Daughter', deceased: 'Devanand Gopaul (synthetic)', not_yet_deceased: true, client_type: 'Quotation', loc_deceased: 'CL-FLO', notes: 'Wants a quotation for a cremation.' });
+  IN.sortCase(sl, q.id, { client_type: 'Quotation', sfr_id: 'E13' });
+  const a = IN.createCall(Object.assign(pf, { now: now - 25 * MIN }), { branch_id: 'B1', caller_name: 'Nadia Ramsamy (synthetic)', caller_phone: '+230 5 711 0003', caller_relation: 'Wife', deceased: 'Vijay Ramsamy (synthetic)', dod: ymd(now), loc_deceased: 'RES-VAC' });
+  IN.sortCase(Object.assign(sl, { now: now - 20 * MIN }), a.id, { client_type: 'Invoice', sfr_id: 'E13' });
+  IN.activate(Object.assign(sl, { now: now - 15 * MIN }), a.id, { service_type: 'Burial', funeral_home: 'FH-RH' });
+  IN.requestTransfer(Object.assign(sl, { now: now - 10 * MIN }), a.id, { wanted_at: localIso(now + 60 * MIN), note: 'Family waiting at home' });
 }
 function seed(o) {
   o = o || {}; const env = o.env || 'development';

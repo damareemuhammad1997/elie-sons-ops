@@ -268,12 +268,32 @@ function homeView() {
   ${S.othersPending ? `<div class="iss info">${S.othersPending} action(s) recorded on this phone by another employee are kept for that employee's next sign-in; they are never sent under your account.</div>` : ''}
   ${rej ? `<a class="iss bad" style="display:block" href="#queue">${rej} record(s) were refused by the server — tap to see why.</a>` : ''}
   ${h.employee.licence_exp && h.employee.licence_exp < ES.ymd(Date.now() + 30 * 864e5) && JSON.parse(h.employee.roles || '[]').includes('Driver') ? (h.employee.licence_exp < ES.ymd(Date.now()) ? `<div class="iss bad">Your driving licence expired on ${fd(h.employee.licence_exp)}. You cannot be assigned to drive until it is renewed.</div>` : `<div class="iss warn">Your driving licence expires on ${fd(h.employee.licence_exp)}.</div>`) : ''}
-  ${cur ? `<h2>${T(['In Progress', 'Suspended'].includes(cur.status) ? 'Current assignment' : 'Next assignment')}</h2><div class="card hi">${runSummary(cur)}${primaryAction(cur)}</div>` : `<div class="card"><b>${T('No assignment')}</b><p class="small muted">New assignments appear here and are notified to this phone.</p></div>`}
+  ${sfrCards(h)}
+  ${cur ? `<h2>${T(['In Progress', 'Suspended'].includes(cur.status) ? 'Current assignment' : 'Next assignment')}</h2><div class="card hi">${runSummary(cur)}${primaryAction(cur)}</div>` : (h.sfrCases || []).length ? '' : `<div class="card"><b>${T('No assignment')}</b><p class="small muted">New assignments appear here and are notified to this phone.</p></div>`}
   <div class="card"><div class="row"><div><div class="note">${clockedIn() ? 'Clocked in' + (h.attendance ? ' since ' + hm(h.attendance.clock_in) : '') : 'Not clocked in'}</div><div class="big">${h.today ? ES.dur(h.today.paidMin) : '0h00'}</div><div class="note">today · ${h.today ? 'normal ' + ES.dur(h.today.normal) + ' · overtime ' + ES.dur(h.today.overtime) : ''}</div></div>
    <div class="stack">${clockedIn() ? `<button class="btn" data-act="ev" data-t="${onBreak() ? 'break_end' : 'break_start'}">${T(onBreak() ? 'End break' : 'Start break')}</button><button class="btn" data-act="clockOut">${T('Clock out')}</button>` : `<button class="btn ok" data-act="ev" data-t="clock_in">${T('Clock in')}</button>`}</div></div></div>
   ${runs.length > 1 ? `<h2>${T('My runs')}</h2>` + runs.filter(r => r !== cur).map(r => `<a class="card" style="display:block;color:inherit;text-decoration:none" href="#run/${E(r.id)}">${runSummary(r)}</a>`).join('') : ''}
   <div class="row" style="margin-top:16px"><button class="btn" data-act="incident">⚠ ${T('Report a problem')}</button><button class="btn sos" data-act="sos">${T('Emergency assistance')}</button></div>`;
 }
+/* Funeral representative (SFR): own cases, the transfer team coming, and time-in / time-out at the place of death (works offline). */
+function sfrCards(h) {
+  const list = h.sfrCases || []; if (!list.length) return '';
+  return `<h2>My cases</h2>` + list.map(c => {
+    const v = c.visits[c.visits.length - 1], inQ = queued(null, 'sfr_in', p => p.case_id === c.id), outQ = queued(null, 'sfr_out', p => p.case_id === c.id);
+    const isIn = (v && !v.time_out && !outQ) || (inQ && !outQ), done = (v && v.time_out) || outQ;
+    const t = c.transfers[c.transfers.length - 1], team = t && t.run ? t.run.team.map(x => E(x.name)).join(', ') : '';
+    const maps = c.place && c.place.lat != null ? 'https://www.google.com/maps/dir/?api=1&destination=' + c.place.lat + ',' + c.place.lng : null;
+    return `<div class="card ${c.intake_status === 'Active' && !done ? 'hi' : ''}"><div class="row" style="justify-content:space-between"><b>${E(c.deceased)}</b>${badge(c.intake_status === 'Active' ? 'Confirmed' : 'Pending')}</div>
+     <div class="small">${E(c.id)} · ${E(c.client)}</div>
+     <div class="small"><b>${E(c.place ? c.place.name : 'Place to confirm')}</b>${c.address ? ' · ' + E(c.address) : ''}</div>
+     ${c.caller && c.caller.phone ? `<div class="small">Family: ${E(c.caller.name || '')} · <a href="tel:${E(c.caller.phone)}">${E(c.caller.phone)}</a></div>` : ''}
+     ${c.intake_status !== 'Active' ? '<div class="iss info">Not yet activated by Sales. Wait for the confirmation before going.</div>' : ''}
+     ${t ? `<div class="iss ${t.status === 'Allocated' ? 'ok' : 'warn'}">${t.status === 'Allocated' && t.run ? 'Transfer team: ' + E(t.run.vehicle_id) + ' · ' + team + ' · ' + (t.run.time_in ? 'arrived ' + hm(t.run.time_in) : 'expected ' + hm(t.run.expected_at)) : 'Transfer vehicle requested — waiting for the QC Officer.'}</div>` : (c.intake_status === 'Active' ? '<div class="iss warn">No transfer vehicle requested yet.</div>' : '')}
+     ${c.intake_status === 'Active' ? (done ? `<div class="iss ok">Time-in ${v && v.time_in ? hm(v.time_in) : '(pending)'} · time-out ${v && v.time_out ? hm(v.time_out) : '(pending)'}</div>` : isIn ? `<div class="small">Time-in ${v && v.time_in ? hm(v.time_in) : '(pending sync)'}</div><button class="btn" style="margin-top:8px" data-act="sfr" data-t="sfr_out" data-case="${E(c.id)}">Left the place of death (time-out)</button>` : `<button class="btn pri" style="margin-top:8px" data-act="sfr" data-t="sfr_in" data-case="${E(c.id)}">Arrived at the place of death (time-in)</button>`) : ''}
+     ${maps && c.intake_status === 'Active' && !done ? `<a class="btn" style="margin-top:8px" href="${maps}" target="_blank" rel="noopener">Navigate</a>` : ''}</div>`;
+  }).join('');
+}
+ACT.sfr = async d => { const gps = await oneFix(); await enqueue(d.t, null, { case_id: d.case, gps }); toast(d.t === 'sfr_in' ? 'Time-in recorded' : 'Time-out recorded'); };
 function primaryAction(r) {
   const s = nextStep(r);
   const open = `<a class="btn" style="margin-top:8px" href="#run/${E(r.id)}">Open run details</a>`;

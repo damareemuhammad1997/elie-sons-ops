@@ -15,7 +15,7 @@ const ro = () => S.me && S.me.readOnly;
 /* ---------- navigation (8 role-based groups) ---------- */
 const NAV = {
   dashboard: { t: 'Dashboard', pages: [['home', 'Dashboard', 'dashboard.read']] },
-  operations: { t: 'Funeral Operations', pages: [['status', 'Funeral status', 'case.read'], ['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
+  operations: { t: 'Funeral Operations', pages: [['status', 'Funeral status', 'case.read'], ['intake', 'New call', 'intake.write'], ['sales', 'Sales operation', 'sales.write|intake.write'], ['transfers', 'Transfer requests', 'transfer.allocate'], ['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
   planning: { t: 'Resource Planning', pages: [['calendar', 'Resource calendar', 'case.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   fleet: { t: 'Fleet Management', pages: [['vehicles', 'Vehicles', 'fleet.read'], ['compliance', 'Compliance', 'fleet.read'], ['maintenance', 'Maintenance', 'fleet.read'], ['energy', 'Fuel & electricity', 'fleet.read'], ['odometer', 'Odometer review', 'fleet.read'], ['incidents', 'Incidents', 'fleet.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   staff: { t: 'Staff & Attendance', pages: [['employees', 'Employees', 'staff.read'], ['timesheets', 'Timesheets', 'staff.read'], ['schedules', 'Schedules', 'staff.read'], ['payroll', 'Payroll exports', 'payroll.export|audit.read']] },
@@ -227,7 +227,7 @@ PAGES.board = async v => {
 PAGES.cases = async (v, id) => {
   if (id) return caseDetail(v, id);
   const q = S.caseQ || {}; const list = await api('GET', '/api/cases?' + qs(q));
-  v.innerHTML = `<div class="bar"><input id="cq" placeholder="${T('Search')}: case, contract${can('deceased.read') ? ', name' : ''}" value="${E(q.q || '')}"><select id="cs">${['', 'Planned', 'In Progress', 'Completed', 'Closed', 'Cancelled'].map(s => opt(s, s || 'All statuses', q.status)).join('')}</select><button class="btn" data-act="caseSearch">${T('Search')}</button><span class="sp"></span>${can('case.write') && !ro() ? `<button class="btn pri" data-go="#/operations/wizard">+ ${T('Create funeral operation')}</button>` : ''}</div>
+  v.innerHTML = `<div class="bar"><input id="cq" placeholder="${T('Search')}: case, contract${can('deceased.read') ? ', name' : ''}" value="${E(q.q || '')}"><select id="cs">${['', 'Registered', 'Planned', 'In Progress', 'Completed', 'Closed', 'Cancelled'].map(s => opt(s, s || 'All statuses', q.status)).join('')}</select><button class="btn" data-act="caseSearch">${T('Search')}</button><span class="sp"></span>${can('case.write') && !ro() ? `<button class="btn pri" data-go="#/operations/wizard">+ ${T('Create funeral operation')}</button>` : ''}</div>
   ${tbl([['Case', c => `<b>${E(c.id)}</b>`], ['Contract', c => E(c.contract_no || 'Non-contractual')], ['Deceased', c => E(c.deceased)], ['Service', 'service_type'], ['Funeral', c => fdt(c.funeral_at)], ['Status', c => badge(c.status)], ['Planned / committed', c => rs(c.cost.Planned + c.cost.Committed), 'r'], ['Actual (prov. + approved + final)', c => rs(c.cost['Provisional actual'] + c.cost['Approved actual'] + c.cost.Final), 'r']], list, { go: c => '#/operations/cases/' + c.id })}`;
 };
 ACT.caseSearch = () => { S.caseQ = { q: $('#cq').value, status: $('#cs').value }; render(); };
@@ -236,7 +236,7 @@ async function caseDetail(v, id) {
   v.innerHTML = `<div class="bar"><a href="#/operations/cases">← ${T('Funeral cases')}</a><h2 style="margin:0">${E(c.id)}</h2>${badge(c.status)}<span class="sp"></span>
    ${can('case.write') && !ro() ? `<button class="btn" data-act="caseEdit" data-id="${E(c.id)}">Amend case</button><button class="btn pri" data-go="#/operations/wizard/${E(c.id)}">+ Add mission to this case</button>` : ''}</div>
   ${caseSummary(d, k)}
-  <div id="fsPanel"></div>
+  <div id="inPanel"></div><div id="fsPanel"></div>
   <div class="grid g2"><div class="panel"><h3>Case</h3>${kv([['Contract', E(c.contract_no || 'Non-contractual service')], ['Deceased', E(c.deceased)], ['Internal ID code', `<code>${E(c.internal_ref)}</code> <span class="note">printed on the identification tag; scanned at collection and handover</span>`], ['Service type', E(c.service_type)], ['Date of death', fd(c.dod)], ['Contact', E(c.contact)], ['Place of collection', E(loc(c.loc_deceased))], ['Funeral home', E(loc(c.funeral_home))], ['Ceremony', E(loc(c.ceremony))], ['Cemetery / crematorium', E(loc(c.cemetery))], ['Funeral date & time', fdt(c.funeral_at)], ['Instructions', E(c.instructions)], ['Registered', fdt(c.registered) + ' by ' + E(c.created_by)]])}</div>
   <div class="panel"><h3>Cost of this case</h3><p class="note">Each run is counted once, in the bucket of its current cost status. Approved costs are locked versions.</p>
    <div class="grid g3">${['Budgeted', 'Planned', 'Committed', 'Provisional actual', 'Approved actual', 'Final'].map(s => `<div><div class="small muted">${T(s)}</div><div class="big" style="font-size:20px">${rs(B[s])}</div></div>`).join('')}</div>
@@ -246,7 +246,7 @@ async function caseDetail(v, id) {
   <div class="grid g2"><div class="panel"><h3>Chain of custody</h3>${tbl([['When', h => fdt(h.at)], ['Event', h => E(h.kind)], ['Location', h => E(h.location)], ['Released by', 'releasing_party'], ['Received by', 'receiving_party'], ['Document', 'doc_ref'], ['Identity check', h => E(h.id_method) + (h.id_verified ? ' ' + badge('Verified') : '') + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')], ['Staff', h => E(h.employee)]], d.custody, { empty: 'No custody events recorded yet.' })}</div>
   <div class="panel"><h3>Incidents & expenses</h3>${tbl([['Incident', 'id'], ['When', i => fdt(i.at)], ['Category', 'category'], ['Status', i => badge(i.status)]], d.incidents, { empty: 'No incidents.' })}${tbl([['Expense', 'id'], ['Category', 'category'], ['Gross', x => rs(x.gross), 'r'], ['Status', x => badge(x.status)]], d.expenses, { empty: 'No direct expenses.' })}</div></div>
   ${d.audit.length ? `<h2>History</h2>${auditTable(d.audit.slice(0, 60))}` : ''}`;
-  S.case = c; caseStatusPanel(c.id);
+  S.case = c; caseIntakePanel(c.id); caseStatusPanel(c.id);
 }
 function caseSummary(d, k) {
   const st = k.completion || {}, sumL = f => k.lines.reduce((t, l) => t + (f(l.cost) || 0), 0), other = (k.otherExpenses || []).reduce((t, x) => t + x.net, 0);
@@ -569,3 +569,60 @@ ACT.qcPrep = () => qcAsk('Approve preparation checklist', 'prep_approved', [{ k:
 ACT.qcReady = () => qcAsk('Complete QC checklist — body ready', 'ready', [], S.fs.checklists.ready, 'Confirm the preparation was done as the fiche de morgue instructs.');
 ACT.qcCold = () => qcAsk('Cold room', 'cold_room', [{ k: 'place', l: 'Cold room place (e.g. CR-1 / tray 4)', req: true }], []);
 ACT.qcRelease = () => qcAsk('Release to the transfer team', 'released', [{ k: 'to', l: 'Released to (team leader or hearse driver)', req: true }], [], 'The hearse can then collect the body. A vehicle cannot collect a checked-in body before the QC checklist is completed.');
+
+/* ======================================================================= INTAKE AND SALES OPERATION (the client's mind map: platform → sales lists → QC transfer) */
+const placeOpts = () => (S.ref.locations || []).filter(l => !['Branch', 'Vehicle servicing centre', 'EV charging station'].includes(l.type)).map(l => [l.id, l.name + ' · ' + l.type]);
+const morgueOpts = () => (S.ref.locations || []).filter(l => l.type === 'Funeral home').map(l => [l.id, l.name]);
+PAGES.intake = async v => {
+  const mine = await api('GET', '/api/sales').catch(() => ({ cases: [] }));
+  v.innerHTML = `<div class="grid g2"><div class="panel"><h3>Register a call</h3><p class="note">What the caller tells the platform. Sales Operation is alerted at once and sorts the case.</p><form id="callF">${fields([
+    { k: 'caller_name', l: 'Caller name', req: true }, { k: 'caller_phone', l: 'Caller phone', req: true }, { k: 'caller_relation', l: 'Relation to the deceased' },
+    { k: 'deceased', l: 'Name of the deceased (or of the person, if not yet deceased)', req: true, w: 'w2' }, { k: 'not_yet_deceased', l: 'Not yet deceased (pre-arrangement / enquiry)', t: 'check' }, { k: 'dod', l: 'Date of death', t: 'date' },
+    { k: 'loc_deceased', l: 'Place of death (from the list)', t: 'select', o: placeOpts(), w: 'w2' },
+    { t: 'html', html: '<span class="note">Not in the list (e.g. a home)? Fill the next three fields instead.</span>' },
+    { k: 'new_place_name', l: 'New place — name', help: 'e.g. Family residence — Vacoas' }, { k: 'new_place_map', l: 'New place — Google Maps link or "lat, lng"' }, { k: 'address', l: 'Address / directions', w: 'w2' },
+    { k: 'branch_id', l: 'Branch', t: 'select', o: (S.ref.branches || []).map(b => [b.id, b.name]), req: true, v: (S.ref.branches[0] || {}).id }, { k: 'contract_no', l: 'Contract number (if the family has one)' },
+    { k: 'client_type', l: 'Client type (if known)', t: 'select', o: ['Scheme', 'Invoice', 'Quotation', 'Not yet deceased', 'Repatriation'] }, { k: 'notes', l: 'Notes for Sales', t: 'textarea', w: 'w3' }])}
+    <p class="err" id="callErr"></p><div class="bar"><button class="btn pri">Register the call</button></div></form></div>
+   <div class="panel"><h3>Recent calls</h3>${tbl([['Case', x => `<b>${E(x.id)}</b>`], ['Received', x => fdt(x.registered)], ['Caller', 'caller'], ['Place', x => E(x.place || '—')], ['Sorted as', x => x.client_type ? E(x.client_type) : badge('Pending')], ['SFR', x => E(x.sfr || '—')]], (mine.cases || []).slice(0, 15), { go: x => '#/operations/cases/' + x.id, empty: 'No recent call.' })}</div></div>`;
+  $('#callF').onsubmit = async ev => { ev.preventDefault(); const b = readForm(ev.target); Object.keys(b).forEach(k => { if (b[k] === '') delete b[k]; }); try { const r = await api('POST', '/api/intake', b); toast('Call registered: ' + r.id + ' — Sales Operation alerted.'); go('#/operations/cases/' + r.id); } catch (e) { $('#callErr').textContent = errText(e); } };
+};
+PAGES.sales = async v => {
+  const q = S.salesQ || {}, d = await api('GET', '/api/sales' + (q.type != null ? '?type=' + encodeURIComponent(q.type) : ''));
+  v.innerHTML = `<p class="note">Every new case from the platform, sorted by client type — one list per team (these replace the WhatsApp groups). Live.</p>
+  <div class="fscount">${[{ key: null, label: 'All', count: d.groups.reduce((t, g) => t + g.count, 0) }].concat(d.groups).map(g => `<button class="fsc ${String(q.type) === String(g.key) || (q.type == null && g.key == null) ? 'on' : ''}" data-act="salesType" data-k="${g.key == null ? '*' : E(g.key)}"><b>${g.count}</b><span>${E(g.label)}</span></button>`).join('')}</div>
+  ${tbl([['Case', x => `<b>${E(x.id)}</b><div class="small muted">${fdt(x.registered)}</div>`], can('deceased.read') && ['Deceased', x => E(x.deceased)], ['Place', x => E(x.place || '—')], ['Caller', 'caller'], ['Client type', x => x.client_type ? E(d.labels[x.client_type] || x.client_type) : badge('To sort')], ['Status', x => badge(x.intake_status === 'Active' ? 'Active' : x.intake_status === 'Assigned' ? 'Assigned' : 'New')], ['SFR', x => E(x.sfr || '—') + (x.sfr_in ? `<div class="small muted">at the place since ${hm(x.sfr_in)}</div>` : '')], ['Transfer', x => E(x.transfer || '—')]].filter(Boolean), d.cases, { go: x => '#/operations/cases/' + x.id, empty: 'No case in this list.' })}`;
+};
+ACT.salesType = d => { S.salesQ = { type: d.k === '*' ? null : d.k }; render(); };
+PAGES.transfers = async v => {
+  const list = await api('GET', '/api/transfers');
+  v.innerHTML = `<p class="note">Transfer vehicles requested by Sales Operation. Allocate a vehicle and team; the team acknowledges on the phone, and the sales officer and the SFR see who is coming and when.</p>
+  ${tbl([['Case', x => `<b>${E(x.case_id)}</b>`], ['From → to', x => E(x.from_name) + ' → ' + E(x.to_name)], ['Wanted at the place', x => fdt(x.wanted_at)], ['Requested', x => E(x.requested_by) + ' <span class="note">' + fdt(x.requested_at) + '</span>' + (x.note ? `<div class="small">${E(x.note)}</div>` : '')], ['Status', x => badge(x.status === 'Requested' ? 'Pending' : x.status === 'Allocated' ? 'Confirmed' : x.status) + ' ' + E(x.status)],
+    ['Team', x => x.run ? `${runLink(x.run.id)} · ${E(x.run.vehicle_id)}<div class="small">${x.run.team.map(t => E(t.name) + (t.ack_at ? ' ✓' : '')).join(', ')}</div><div class="small muted">expected ${hm(x.run.expected_at)}${x.run.time_in ? ' · arrived ' + hm(x.run.time_in) : ''}</div>` : '—'],
+    ['', x => x.status === 'Requested' && can('transfer.allocate') && !ro() ? `<button class="btn sm pri" data-act="trAllocate" data-id="${E(x.id)}" data-case="${E(x.case_id)}">Allocate team</button>` : '']], list, { empty: 'No transfer request.' })}`;
+};
+ACT.trAllocate = async d => {
+  try {
+    const c = await api('GET', '/api/transfers/' + encodeURIComponent(d.id) + '/candidates');
+    const lab = (x, ok, why) => x.name ? x.name + (ok ? '' : ' — NOT AVAILABLE: ' + (why || []).join('; ')) : x.id + ' ' + x.reg + ' · ' + x.category + (ok ? '' : ' — NOT AVAILABLE: ' + (why || []).join('; '));
+    const vs = c.vehicles.map(x => [x.id, lab(x, x.eligible, x.blocks)]), dr = c.staff.filter(x => (x.roles || []).includes('Driver')).map(x => [x.id, lab(x, x.driverEligible, x.driverBlocks)]), as = c.staff.map(x => [x.id, lab(x, x.staffEligible, x.staffBlocks)]);
+    ask('Allocate transfer team — ' + d.case, [{ k: 'vehicle_id', l: 'Vehicle', t: 'select', o: vs, req: true, w: 'w3' }, { k: 'driver_id', l: 'Driver', t: 'select', o: dr, req: true, w: 'w3' }, { k: 'a1', l: 'Assistant', t: 'select', o: as, w: 'w3' }, { k: 'a2', l: 'Second assistant (optional)', t: 'select', o: as, w: 'w3' }], 'Allocate',
+      b => api('POST', '/api/transfers/' + encodeURIComponent(d.id) + '/allocate', { vehicle_id: b.vehicle_id, driver_id: b.driver_id, assistants: [b.a1, b.a2].filter(Boolean) }), { intro: `<p class="note">The team leaves at ${fdt(c.planned_start)} to arrive at the time asked. Available resources are listed first; the server re-checks every control.</p>`, done: r => { toast('Allocated: ' + r.message); refresh(); } });
+  } catch (e) { fail(e); }
+};
+async function caseIntakePanel(id) {
+  const el = $('#inPanel'); if (!el) return; let s; try { s = await api('GET', '/api/cases/' + encodeURIComponent(id) + '/intake'); } catch (e) { el.innerHTML = ''; return; }
+  S.intake = s; const w = !ro(), open = s.transfers.find(t => ['Requested', 'Allocated'].includes(t.status)), act = (a, l, cls) => `<button class="btn sm ${cls || ''}" data-act="${a}">${E(l)}</button>`;
+  const btns = [can('sales.write') && w && act('inSort', s.client_type ? 'Change client type / SFR' : 'Sort & assign SFR', s.client_type ? '' : 'pri'), can('sales.write') && w && s.intake_status !== 'Active' && s.client_type && act('inActivate', 'Activate case', 'pri'), can('sales.write') && w && s.intake_status === 'Active' && !open && act('inTransfer', 'Request transfer vehicle', 'pri')].filter(Boolean).join('');
+  el.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="bar" style="margin-bottom:6px"><h3 style="margin:0">Intake & sales</h3>${badge(s.intake_status === 'Active' ? 'Active' : s.intake_status === 'Assigned' ? 'Assigned' : 'New')}<span class="note">${E(s.client_label)}</span><span class="sp"></span>${btns}</div>
+   ${kv([['Caller', E([s.caller.name, s.caller.relation].filter(Boolean).join(' · ')) + (s.caller.phone ? ` · <a href="tel:${E(s.caller.phone)}">${E(s.caller.phone)}</a>` : '')], s.address && ['Address / directions', E(s.address)], ['Funeral representative (SFR)', E(s.sfr ? s.sfr.name : '— not assigned')], ['Sorted by', E(s.sales_by || '—')], ['Activated', s.activated_at ? fdt(s.activated_at) + ' by ' + E(s.activated_by) : '—']].filter(Boolean))}
+   <h4 style="margin:10px 0 4px">Transfer to the morgue</h4>${tbl([['Requested', t => fdt(t.requested_at) + ' · ' + E(t.requested_by)], ['From → to', t => E(t.from_name) + ' → ' + E(t.to_name)], ['Wanted', t => fdt(t.wanted_at)], ['Status', t => E(t.status)], ['Team', t => t.run ? runLink(t.run.id) + ' · ' + E(t.run.vehicle_id) + '<div class="small">' + t.run.team.map(x => E(x.name) + (x.ack_at ? ' ✓' : ' (not yet acknowledged)')).join(', ') + '</div>' : '—'], ['Team time-in / out at the place', t => t.run ? (t.run.time_in ? hm(t.run.time_in) : 'expected ' + hm(t.run.expected_at)) + ' / ' + (t.run.time_out ? hm(t.run.time_out) : '—') : '—']], s.transfers, { empty: 'No transfer requested yet.' })}
+   <h4 style="margin:10px 0 4px">SFR at the place of death</h4>${tbl([['SFR', 'name'], ['Time-in', v => fdt(v.time_in) + (v.in_dist_m != null && v.in_dist_m > 1000 ? ' <span class="b bad">' + (v.in_dist_m / 1000).toFixed(1) + ' km away</span>' : '')], ['Time-out', v => v.time_out ? fdt(v.time_out) : '—']], s.visits, { empty: 'The SFR has not recorded a time-in yet.' })}</div>`;
+}
+ACT.inSort = async () => { const s = S.intake; let sfrs = []; try { sfrs = await api('GET', '/api/sfrs'); } catch (e) { }
+  ask('Sort case ' + S.case.id, [{ k: 'client_type', l: 'Client type (decides which team list it goes to)', t: 'select', o: s.types.map(t => [t, s.labels[t]]), v: s.client_type, req: true, w: 'w3' }, { k: 'sfr_id', l: 'Funeral representative (SFR)', t: 'select', o: sfrs.map(x => [x.id, x.name + ' · ' + x.open + ' open case(s)']), v: s.sfr && s.sfr.id, w: 'w3' }, { k: 'contract_no', l: 'Contract number', v: S.case.contract_no || '' }, { k: 'note', l: 'Note', t: 'textarea', w: 'w3' }], 'Save',
+    b => api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/sort', b), { ok: 'Sorted — the SFR is notified.' }); };
+ACT.inActivate = () => ask('Activate case ' + S.case.id, [{ k: 'service_type', l: 'Service', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only'], v: S.case.service_type !== 'To be confirmed' ? S.case.service_type : '', req: true }, !S.case.dod && { k: 'dod', l: 'Date of death', t: 'date', req: true }, { k: 'funeral_home', l: 'P.A.S morgue / funeral home', t: 'select', o: morgueOpts(), v: S.case.funeral_home, req: true }, !S.case.loc_deceased && { k: 'loc_deceased', l: 'Place of death', t: 'select', o: placeOpts(), req: true }, { k: 'note', l: 'Note', t: 'textarea', w: 'w3' }].filter(Boolean), 'Activate',
+  b => api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/activate', b), { intro: '<p class="note">The family has confirmed. The SFR is told to go to the place of death.</p>', ok: 'Case activated.' });
+ACT.inTransfer = () => ask('Request transfer vehicle — ' + S.case.id, [{ k: 'wanted_at', l: 'Team wanted at the place of death at', t: 'datetime', v: ES.localIso(Date.now() + 45 * 60e3), req: true }, { k: 'note', l: 'Note for the QC Officer', t: 'textarea', w: 'w3' }], 'Send to QC Officer',
+  b => api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/transfer-request', b), { ok: 'Transfer requested — the QC Officer is alerted.' });

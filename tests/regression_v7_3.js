@@ -307,6 +307,37 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass, actual: steps.join('; ') + '; overview row stage ' + (row && row.stage) };
   });
 
+
+  /* ---- the client's mind map: platform call → sales lists → activation → transfer request → QC allocation → SFR time-in/out ---- */
+  await test('V73-28', 'Platform call to transfer team: each team does its own step, in order, and the SFR records time-in/out on the phone', async () => {
+    const pf = await E('platform'), sales = await E('sales'), qc = await E('qc'), log = [], code = p => p.then(() => 'ok', e => e.code);
+    const call = await pf('POST', '/api/intake', { branch_id: 'B1', caller_name: 'V73 caller', caller_phone: '+230 5 000 0000', deceased: 'V73 intake (synthetic)', dod: ymd(Date.now()), new_place_name: 'Family residence — V73 (synthetic)', new_place_map: 'https://www.google.com/maps/place/x/@-20.3150,57.5200,17z' });
+    const id = call.id, cs = () => DB().one('SELECT * FROM cases WHERE id=?', id);
+    log.push('new ' + cs().intake_status + '/' + cs().status, 'sales alerted ' + (notes('New case from the platform — ' + id).length > 0));
+    log.push('platform sorts ' + await code(pf('POST', '/api/cases/' + id + '/sort', { client_type: 'Invoice' })));
+    await sales('POST', '/api/cases/' + id + '/sort', { client_type: 'Quotation', sfr_id: 'E13' });
+    log.push('activate quotation ' + await code(sales('POST', '/api/cases/' + id + '/activate', { service_type: 'Burial', funeral_home: 'FH-RH' })));
+    const st0 = (await ops('GET', '/api/funeral-status')).cases.some(x => x.id === id); log.push('quotation on funeral board ' + st0);
+    await sales('POST', '/api/cases/' + id + '/sort', { client_type: 'Invoice', sfr_id: 'E13' });
+    log.push('transfer before activation ' + await code(sales('POST', '/api/cases/' + id + '/transfer-request', {})));
+    await sales('POST', '/api/cases/' + id + '/activate', { service_type: 'Burial', funeral_home: 'FH-RH' });
+    const wanted = t0 + 3 * 86400e3 + 60 * 60e3, tr = await sales('POST', '/api/cases/' + id + '/transfer-request', { wanted_at: iso(wanted), note: 'V73' });
+    log.push('QC alerted ' + (notes('Transfer requested — ' + id).length > 0), 'second request ' + await code(sales('POST', '/api/cases/' + id + '/transfer-request', {})));
+    log.push('sales allocates ' + await code(sales('POST', '/api/transfers/' + tr.id + '/allocate', { vehicle_id: 'FL-002', driver_id: 'E01' })));
+    const c = await qc('GET', '/api/transfers/' + tr.id + '/candidates'), v = c.vehicles.find(x => x.eligible), d = c.staff.find(x => x.driverEligible); if (!v || !d) throw new Error('no eligible resource: ' + JSON.stringify(c.vehicles.map(x => x.id + ':' + (x.blocks || []).join('/'))) + ' ' + JSON.stringify(c.staff.filter(x => (x.roles || []).includes('Driver')).map(x => x.id + ':' + (x.driverBlocks || []).join('/'))));
+    const al = await qc('POST', '/api/transfers/' + tr.id + '/allocate', { vehicle_id: v.id, driver_id: d.id });
+    const run = DB().one('SELECT * FROM runs WHERE id=?', al.run), arr = DB().one('SELECT planned_arr FROM legs WHERE run_id=? AND seq=1', run.id).planned_arr;
+    log.push('run ' + run.status, 'arrives on time ' + (Math.abs(arr - wanted) < 10 * 60e3));
+    const sfr = await M('sfr'), home = await sfr.api('GET', '/api/mobile/home'), mine = home.sfrCases.find(x => x.id === id);
+    log.push('SFR sees team ' + !!(mine && mine.transfers[0].run && mine.transfers[0].run.vehicle_id === v.id));
+    const out1 = await ev(sfr, 'sfr_out', null, { case_id: id }); log.push('time-out first ' + out1.code);
+    const in1 = await ev(sfr, 'sfr_in', null, { case_id: id, gps: { lat: -20.315, lng: 57.52, acc: 10 } }); const out2 = await ev(sfr, 'sfr_out', null, { case_id: id });
+    const other = await ev(await M('sfr2'), 'sfr_in', null, { case_id: id });
+    const visit = DB().one('SELECT * FROM sfr_visits WHERE case_id=?', id); log.push('in ' + in1.status + ' out ' + out2.status + ' other SFR ' + other.code + ' distance ' + visit.in_dist_m + ' m');
+    const want = 'new New/Registered|sales alerted true|platform sorts FORBIDDEN|activate quotation NOT_ACTIVE_CLIENT|quotation on funeral board false|transfer before activation NOT_ACTIVE|QC alerted true|second request ALREADY_REQUESTED|sales allocates FORBIDDEN|run Awaiting Acknowledgement|arrives on time true|SFR sees team true|time-out first OUT_OF_SEQUENCE|in Processed out Processed other SFR NOT_ASSIGNED distance 0 m';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

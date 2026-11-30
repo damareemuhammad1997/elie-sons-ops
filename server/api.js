@@ -130,6 +130,19 @@ r('GET', '/api/cases/:id', (ctx, q, b, req, p) => {
     incidents: runIds.length ? D.all('SELECT * FROM incidents WHERE run_id IN (' + runIds.map(() => '?').join(',') + ')', ...runIds) : [],
     expenses: D.all('SELECT * FROM expenses WHERE case_id=?', c.id), audit: D.all("SELECT * FROM audit_log WHERE ref=? OR ref IN (SELECT id FROM missions WHERE case_id=?) OR ref IN (SELECT r.id FROM runs r JOIN missions m ON m.id=r.mission_id WHERE m.case_id=?) ORDER BY id DESC LIMIT 500", c.id, c.id, c.id) };
 });
+/* ---------- intake and sales operation (platform call → sales lists by client type → activation → transfer request → QC allocation) ---------- */
+const IN = require('./engine/intake');
+r('POST', '/api/intake', (ctx, q, b) => { ctx.write(P.INTAKE, 'register calls'); return IN.createCall(ctx, b); });
+r('GET', '/api/sales', (ctx, q) => { if (!ctx.can(P.SALES) && !ctx.can(P.INTAKE)) ctx.need(P.SALES); return IN.salesQueue(ctx, q); });
+r('GET', '/api/sfrs', ctx => { ctx.need(P.CASE_R); return D.all("SELECT id, name, branch_id FROM employees WHERE active=1 AND roles LIKE '%SFR%' ORDER BY name").filter(e => ctx.inScope(e.branch_id)).map(e => Object.assign(e, { open: D.one("SELECT COUNT(*) n FROM cases WHERE sfr_id=? AND status NOT IN ('Closed','Cancelled','Completed')", e.id).n })); });
+r('GET', '/api/cases/:id/intake', (ctx, q, b, req, p) => { ctx.need(P.CASE_R); const c = D.one('SELECT * FROM cases WHERE id=?', p.id); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); ctx.scope(c.branch_id, c.entity_id); const s = IN.summary(c.id); if (!ctx.can(P.DECEASED)) s.caller = { name: 'Restricted', phone: null, relation: null }; return Object.assign(s, { types: IN.CLIENT_TYPES, labels: IN.TYPE_LABEL }); });
+r('POST', '/api/cases/:id/sort', (ctx, q, b, req, p) => { ctx.write(P.SALES, 'sort cases and assign the SFR'); return IN.sortCase(ctx, p.id, b); });
+r('POST', '/api/cases/:id/activate', (ctx, q, b, req, p) => { ctx.write(P.SALES, 'activate cases'); return IN.activate(ctx, p.id, b); });
+r('POST', '/api/cases/:id/transfer-request', (ctx, q, b, req, p) => { ctx.write(P.SALES, 'request transfers'); return IN.requestTransfer(ctx, p.id, b); });
+r('GET', '/api/transfers', (ctx, q) => { if (!ctx.can(P.TRANSFER) && !ctx.can(P.SALES)) ctx.need(P.TRANSFER); return IN.transferQueue(ctx, q); });
+r('GET', '/api/transfers/:id/candidates', (ctx, q, b, req, p) => { ctx.need(P.TRANSFER); return IN.candidates(ctx, p.id); });
+r('POST', '/api/transfers/:id/allocate', (ctx, q, b, req, p) => { ctx.write(P.TRANSFER, 'allocate transfer teams'); return IN.allocate(ctx, p.id, b); });
+r('POST', '/api/transfers/:id/cancel', (ctx, q, b, req, p) => { if (!ctx.can(P.TRANSFER)) ctx.write(P.SALES, 'withdraw transfer requests'); else ctx.write(P.TRANSFER); return IN.cancelRequest(ctx, p.id, b.reason); });
 /* ---------- funeral status (overview of every case, and the QC Officer's steps at the morgue) ---------- */
 const MG = require('./engine/morgue');
 r('GET', '/api/funeral-status', (ctx, q) => { ctx.need(P.CASE_R); return MG.overview(ctx, q); });
@@ -463,7 +476,7 @@ r('GET', '/api/mobile/home', ctx => {
     WHERE s.emp_id=? AND r.status NOT IN ('Draft','Planned') AND (r.status IN ('In Progress','Suspended') OR r.planned_end > ? - 43200000) AND r.planned_start < ? + 7*86400000 ORDER BY r.planned_start`, emp, now, now).map(x => { const o = runOut(ctx, x); o.my = { role: x.my_role, ack_at: x.ack_at, joined_at: x.joined_at, left_at: x.left_at, released_at: x.released_at }; o.case_id = x.case_id; o.mission = x.mission; o.priority = x.priority; return o; });
   const att = D.one('SELECT * FROM attendance WHERE emp_id=? AND clock_out IS NULL', emp), brk = att && D.one('SELECT * FROM breaks WHERE attendance_id=? AND end IS NULL', att.id);
   const today = T.timesheet(emp, ymd(now), ymd(now))[0];
-  return { employee: D.one('SELECT id, name, position, roles, licence_exp FROM employees WHERE id=?', emp), runs, attendance: att, onBreak: !!brk, today: today ? { paidMin: today.paidMin, normal: today.cost.normal, overtime: today.cost.ot + today.cost.rest + today.cost.rest_ot + today.cost.ph + today.cost.ph_ot } : null, unread: D.one('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', ctx.user.id).n, rejected: D.all("SELECT id, type, run_id, code, error, original_at FROM events WHERE emp_id=? AND status='Rejected' AND resolved_by IS NULL ORDER BY original_at DESC LIMIT 20", emp), dispatcherPhone: D.setting('dispatcher_phone', ''), device: ctx.device, serverTime: now };
+  return { employee: D.one('SELECT id, name, position, roles, licence_exp FROM employees WHERE id=?', emp), runs, attendance: att, onBreak: !!brk, today: today ? { paidMin: today.paidMin, normal: today.cost.normal, overtime: today.cost.ot + today.cost.rest + today.cost.rest_ot + today.cost.ph + today.cost.ph_ot } : null, unread: D.one('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', ctx.user.id).n, rejected: D.all("SELECT id, type, run_id, code, error, original_at FROM events WHERE emp_id=? AND status='Rejected' AND resolved_by IS NULL ORDER BY original_at DESC LIMIT 20", emp), dispatcherPhone: D.setting('dispatcher_phone', ''), device: ctx.device, serverTime: now, sfrCases: IN.sfrCases(emp) };
 });
 r('POST', '/api/mobile/events', (ctx, q, b) => { ctx.need(P.MOBILE); const res = EV.processBatch(ctx, b.events, b.device_now); return { results: res, serverTime: Date.now() }; });
 r('POST', '/api/mobile/gps', (ctx, q, b) => { ctx.need(P.MOBILE); return EV.gps(ctx, b); });

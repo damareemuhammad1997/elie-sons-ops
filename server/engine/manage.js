@@ -73,7 +73,7 @@ function insertOperation(ctx, p) {
     const internal = 'DID-' + require('crypto').randomBytes(4).toString('hex').toUpperCase();
     D.insert('cases', { id: caseId, contract_no: cs.contract_no || null, contractual: cs.contract_no ? 1 : 0, deceased, internal_ref: internal, dod: cs.dod || null, registered: now, contact: cs.contact || null, coordinator_id: cs.coordinator_id || null,
       branch_id: branch.id, entity_id: branch.entity_id, service_type: str(cs.service_type, 'Service type'), loc_deceased: cs.loc_deceased || null, funeral_home: cs.funeral_home || null, ceremony: cs.ceremony || null, cemetery: cs.cemetery || null,
-      funeral_at: cs.funeral_at ? parseTime(cs.funeral_at, 'funeral date/time') : null, instructions: cs.instructions || null, status: 'Planned', template_id: p.template || null, budget: p.budget || null, created_by: ctx.user.username });
+      funeral_at: cs.funeral_at ? parseTime(cs.funeral_at, 'funeral date/time') : null, instructions: cs.instructions || null, status: 'Planned', template_id: p.template || null, budget: p.budget || null, created_by: ctx.user.username, client_type: cs.client_type || (cs.contract_no ? 'Scheme' : 'Invoice'), intake_status: 'Active', activated_at: now, activated_by: ctx.user.username });
     D.audit(ctx, 'Funeral case', caseId, 'Created (funeral operation wizard)', null, { contract: cs.contract_no || null, service: cs.service_type });
   } else { const c = D.one('SELECT * FROM cases WHERE id=?', caseId); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); ctx.scope(c.branch_id, c.entity_id); }
   const created = [];
