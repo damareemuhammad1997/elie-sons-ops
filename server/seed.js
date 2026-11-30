@@ -246,7 +246,7 @@ function operationsNow(now) {
   M.commit(Object.assign(disp, { now }), { case: { deceased: 'Raymond Bhunjun (synthetic)', service_type: 'Cremation', loc_deceased: 'H-JEE', funeral_home: 'FH-RH', ceremony: 'TE-KAY', cemetery: 'CRE-PAS', branch_id: 'B1', funeral_at: localIso(at(addDays(today, 2), '11:00')) }, template: 'CREMATION', missions: g3.missions.map(m => Object.assign(m, { runs: m.runs.filter(r => !r.optional) })), assign: false });
   clockOutAll(now - 2 * HR);
   intakeDemo(now);
-  require('./engine/flowers').demoCatalogue(now);
+  require('./engine/flowers').demoCatalogue(now); require('./engine/flowers').demoPhotos();
 }
 /* Sample calls: one still to sort, one quotation (potential client), one active case waiting for its transfer team. */
 function intakeDemo(now) {

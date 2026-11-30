@@ -680,16 +680,26 @@ const flFetch = async id => (await api('GET', '/api/files/' + encodeURIComponent
 const flAvail = p => !p.active ? 'Not offered' : p.made_to_order ? 'Made to order · ' + p.lead_hours + ' h' : p.stock > 0 ? p.stock + ' available' : 'Out of stock';
 function flThumbs(root, items) { root.querySelectorAll('[data-thumb]').forEach(el => { const p = items.find(x => x.id === el.dataset.thumb); if (!p) return; if (p.photo_file_id && !p.model_file_id) { flFetch(p.photo_file_id).then(b => { el.innerHTML = `<img alt="" src="${URL.createObjectURL(b)}"><span class="b3d">3D</span>`; }).catch(() => { }); return; } Flowers3D.thumb(p, { fetchFile: flFetch }).then(u => { el.innerHTML = `<img alt="${E(p.name)}" src="${u}"><span class="b3d">3D</span>`; }).catch(e => { el.textContent = '3D view unavailable'; }); }); }
 let close3d = null;
-async function show3d(p) {
-  $('#v3d').hidden = false; $('#v3dTitle').textContent = p.name; $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading the 3D view…</p>';
-  $('#v3dInfo').innerHTML = `<b>${E(p.kind)}</b> · ${rs(p.price)} · ${E(flAvail(p))}${p.description ? '<br>' + E(p.description) : ''}${p.model_file_id ? '' : '<br><span class="note">3D model built from the description (flowers, colours, shape). The shop can upload its own 3D model.</span>'}`;
-  try { if (close3d) close3d(); close3d = await Flowers3D.view($('#v3dCanvas'), p, { fetchFile: flFetch }); } catch (e) { $('#v3dCanvas').innerHTML = `<p class="iss bad" style="margin:16px">${E(e.message)}</p>`; }
+async function show3d(p, force3d) {
+  $('#v3d').hidden = false; $('#v3dTitle').textContent = p.name; S.v3dItem = p;
+  const credit = p.photo_credit ? ` · photo: <a href="${E(p.photo_credit_url || '#')}" target="_blank" rel="noopener noreferrer">${E(p.photo_credit)}</a> (placeholder until Elie &amp; Sons' own photo)` : '';
+  $('#v3dInfo').innerHTML = `<b>${E(p.kind)}</b> · ${rs(p.price)} · ${E(flAvail(p))}${p.supplier ? ' · ' + E(p.supplier) + (p.supplier_url ? ` (<a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>)` : '') : ''}${p.description ? '<br>' + E(p.description) : ''}<br><span class="note">${p.model_file_id ? 'Uploaded 3D model.' : '3D model built from the description (flowers, colours, shape).'}${credit}</span>`;
+  if (close3d) { close3d(); close3d = null; }
+  if (p.photo_file_id && !p.model_file_id && !force3d) {
+    $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading…</p>';
+    try { const u = URL.createObjectURL(await flFetch(p.photo_file_id)); $('#v3dCanvas').innerHTML = `<div class="v3dphoto"><img alt="${E(p.name)}" src="${u}"><button class="btn pri" data-act="v3dTurn">Turn in 3D</button></div>`; } catch (e) { return show3d(p, true); }
+    return;
+  }
+  $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading the 3D view…</p>';
+  try { close3d = await Flowers3D.view($('#v3dCanvas'), p, { fetchFile: flFetch }); if (p.photo_file_id) { const bt = document.createElement('button'); bt.className = 'btn sm v3dback'; bt.dataset.act = 'v3dPhoto'; bt.textContent = 'Back to the photo'; $('#v3dCanvas').appendChild(bt); } } catch (e) { $('#v3dCanvas').innerHTML = `<p class="iss bad" style="margin:16px">${E(e.message)}</p>`; }
 }
+ACT.v3dTurn = () => show3d(S.v3dItem, true);
+ACT.v3dPhoto = () => show3d(S.v3dItem, false);
 ACT.close3d = () => { if (close3d) close3d(); close3d = null; $('#v3d').hidden = true; };
 ACT.view3d = d => { const p = (S.flCat || []).find(x => x.id === d.id) || (S.flLines || []).find(x => x.product_id === d.id); if (p) show3d(p.product_id ? Object.assign({}, p, { id: p.product_id }) : p); };
 function flCard(p, o) {
   o = o || {}; const ok = p.available || o.manage;
-  return `<div class="flcard ${p.available ? '' : 'off'}"><div class="flimg" data-act="view3d" data-id="${E(p.id)}" data-thumb="${E(p.id)}">Preparing 3D view…</div><div class="flbody"><b>${E(p.name)}</b><span class="small muted">${E(p.kind)}</span><span class="pr">${rs(p.price)}</span><span class="small">${E(flAvail(p))}</span>${p.supplier ? `<span class="small muted">${E(p.supplier)}${p.test_data ? ' · test data' : ''}${p.supplier_url ? ` · <a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>` : ''}</span>` : ''}
+  return `<div class="flcard ${p.available ? '' : 'off'}"><div class="flimg" data-act="view3d" data-id="${E(p.id)}" data-thumb="${E(p.id)}">Preparing 3D view…</div><div class="flbody"><b>${E(p.name)}</b><span class="small muted">${E(p.kind)}</span><span class="pr">${rs(p.price)}</span><span class="small">${E(flAvail(p))}</span>${p.supplier ? `<span class="small muted">${E(p.supplier)}${p.test_data ? ' · test data' : ''}${p.supplier_url ? ` · <a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>` : ''}</span>` : ''}${p.photo_credit ? `<span class="small muted">Photo: <a href="${E(p.photo_credit_url || '#')}" target="_blank" rel="noopener noreferrer">${E(p.photo_credit)}</a> (placeholder)</span>` : ''}
    ${o.order && p.available ? `<div class="qrow"><input type="number" min="0" step="1" value="0" data-q="${E(p.id)}" aria-label="Quantity"><input placeholder="Ribbon text (optional)" data-rb="${E(p.id)}" style="flex:1"></div>` : ''}
    ${o.manage ? `<div class="qrow"><button class="btn sm" data-act="flEdit" data-id="${E(p.id)}">Edit</button>${p.made_to_order ? '' : `<button class="btn sm" data-act="flStock" data-id="${E(p.id)}">Stock</button>`}</div>` : ''}</div></div>`;
 }
@@ -698,7 +708,7 @@ PAGES.flowers = async v => {
   const head = `<div class="bar">${['orders', 'catalogue'].map(t => `<button class="btn ${t === tab ? 'pri' : ''}" data-act="flTab" data-t="${t}">${t === 'orders' ? 'Orders to prepare' : 'Catalogue'}</button>`).join('')}<span class="sp"></span>${tab === 'catalogue' && shop ? '<button class="btn pri" data-act="flEdit">+ Add item</button>' : ''}</div>`;
   if (tab === 'catalogue') {
     const d = await api('GET', '/api/flowers/catalogue' + (shop ? '?all=1' : '')); S.flCat = d.items; S.flMeta = d;
-    v.innerHTML = head + `${d.items.some(p => p.test_data) ? '<div class="iss warn">Testing phase: items marked “test data” come from DodoMarket\'s public funeral range (names and prices, with a link to see each one on their site). Pictures are 3D placeholders until Elie &amp; Sons uploads its own photos.</div>' : ''}<p class="note">Click a picture to turn the tribute in 3D. Orders are placed from the funeral case (Funeral cases → case → Flowers).</p><div class="flgrid">${d.items.map(p => flCard(p, { manage: shop })).join('')}</div>`;
+    v.innerHTML = head + `${d.items.some(p => p.test_data) ? '<div class="iss warn">Testing phase: items marked “test data” come from DodoMarket\'s public funeral range (names and prices, with a link to see each one on their site). Photos are free Pexels pictures of similar arrangements, as placeholders until Elie &amp; Sons uploads its own photos.</div>' : ''}<p class="note">Click a picture to enlarge it or turn it in 3D. Orders are placed from the funeral case (Funeral cases → case → Flowers).</p><div class="flgrid">${d.items.map(p => flCard(p, { manage: shop })).join('')}</div>`;
     flThumbs(v, d.items); return;
   }
   const q = S.flQ || '', list = await api('GET', '/api/flowers/orders' + (q ? '?status=' + encodeURIComponent(q) : ''));
@@ -734,7 +744,7 @@ ACT.flShop = async () => {
   const d = await api('GET', '/api/flowers/catalogue'), items = d.items.filter(p => p.available); S.flCat = d.items; const df = S.flCase.defaults, c = S.case;
   const places = (S.ref.locations || []).filter(l => ['Church', 'Mosque', 'Temple', 'Funeral home', 'Cemetery', 'Crematorium', 'Private residence'].includes(l.type));
   openModal('Order flowers — ' + c.id, `<form id="flF">${fields([{ k: 'deliver_to', l: 'Deliver to', t: 'select', o: places.map(l => [l.id, l.name + ' · ' + l.type]), v: df.deliver_to, req: true, w: 'w2' }, { k: 'deliver_at', l: 'Deliver at', t: 'datetime', v: df.deliver_at ? ES.localIso(df.deliver_at) : '', req: true }, { k: 'delivery', l: 'Delivery', t: 'select', o: df.delivery.map(x => [x.key, x.label + (x.fee ? ' — ' + rs(x.fee) : ' — no charge')]), v: 'own', blank: false, req: true, w: 'w2' }, { k: 'ordered_for', l: 'Ordered by / for (family member)' }, { k: 'card', l: 'Card message', w: 'w2' }, { k: 'note', l: 'Note for the florist', w: 'w3' }])}
-   <p class="note" style="margin:10px 0 8px">Only available items are shown. Click a picture to turn it in 3D. Enter a quantity on each item you want; stock is reserved when you confirm.</p>
+   <p class="note" style="margin:10px 0 8px">Only available items are shown. Click a picture to enlarge it or turn it in 3D. Enter a quantity on each item you want; stock is reserved when you confirm.</p>
    <div class="flgrid" id="flG">${items.map(p => flCard(p, { order: true })).join('')}</div>
    <div class="fltotal"><p class="err" id="flErr"></p><div class="bar"><b id="flSum">No item chosen</b><span class="sp"></span><button class="btn pri" id="flGo" disabled>Confirm order</button><button class="btn" type="button" data-act="closeModal">Cancel</button></div></div></form>`);
   $('#modal .mbox').classList.add('wide'); flThumbs($('#flG'), items);

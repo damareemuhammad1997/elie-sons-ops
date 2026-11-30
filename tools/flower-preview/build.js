@@ -5,7 +5,8 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const ROOT = path.join(__dirname, '..', '..'), out = process.argv[2] || path.join(ROOT, 'flower-shop-preview.html');
 const D = require(path.join(ROOT, 'server', 'db')); D.open(fs.mkdtempSync(path.join(os.tmpdir(), 'flprev-')));
 const FL = require(path.join(ROOT, 'server', 'engine', 'flowers')); FL.demoCatalogue(Date.now());
-const items = FL.catalogue({ all: true }).map(p => ({ id: p.id, name: p.name, kind: p.kind, description: p.description, price: p.price, stock: p.stock, lead_hours: p.lead_hours, active: !!p.active, visual: p.visual, supplier: p.supplier, supplier_url: p.supplier_url, test_data: !!p.test_data }));
+const PHOTO_IDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'demo', 'flowers', 'pexels-ids.json'), 'utf8')), photo = id => { const f = path.join(ROOT, 'server', 'demo', 'flowers', id + '.jpg'); return fs.existsSync(f) ? 'data:image/jpeg;base64,' + fs.readFileSync(f).toString('base64') : null; };
+const items = FL.catalogue({ all: true }).map(p => ({ photo_data: photo(p.id), photo_credit: PHOTO_IDS[p.id] ? 'Pexels' : null, photo_credit_url: PHOTO_IDS[p.id] ? 'https://www.pexels.com/photo/' + PHOTO_IDS[p.id] + '/' : null, id: p.id, name: p.name, kind: p.kind, description: p.description, price: p.price, stock: p.stock, lead_hours: p.lead_hours, active: !!p.active, visual: p.visual, supplier: p.supplier, supplier_url: p.supplier_url, test_data: !!p.test_data }));
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/<\/script/gi, '<\\/script');
 const css = fs.readFileSync(path.join(ROOT, 'public', 'erp', 'app.css'), 'utf8');
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -20,7 +21,7 @@ body{background:#fff}.wrap{max-width:1240px;margin:0 auto;padding:16px}.top2{dis
 <button class="btn" data-tab="order">Order for a funeral</button><button class="btn" data-tab="orders">Florist: orders</button><button class="btn" data-tab="catalogue">Florist: catalogue</button><button class="btn" id="reset">Reset demo</button></div>
 <p class="note">Preview of the flower shop module of the Operations system, with the same rules (stock reserved on order, made-to-order lead times, no delivery after the funeral, cancelling returns the stock). Data is kept in this browser only. Demo items and cases are synthetic.</p>
 <div id="view"></div></div>
-<div class="v3d" id="v3d" hidden><div class="v3dbox"><div class="mhead"><h2 id="v3dTitle"></h2><span class="note">Drag to turn · scroll or pinch to zoom</span><span class="sp"></span><button class="btn sm" data-close3d type="button">Close</button></div><div id="v3dCanvas" class="v3dc"></div><div id="v3dInfo" class="v3dinfo"></div></div></div>
+<div class="v3d" id="v3d" hidden><div class="v3dbox"><div class="mhead"><h2 id="v3dTitle"></h2><span class="note">In 3D: drag to turn · scroll or pinch to zoom</span><span class="sp"></span><button class="btn sm" data-close3d type="button">Close</button></div><div id="v3dCanvas" class="v3dc"></div><div id="v3dInfo" class="v3dinfo"></div></div></div>
 <div class="modal" id="modal" role="dialog" aria-modal="true"><div class="mbox wide"><div class="mhead"><h2 id="mTitle"></h2><button class="btn sm" data-close type="button">Close</button></div><div id="mBody" class="mbody" style="padding:16px"></div></div></div>
 <div class="toast" id="toast"></div>
 <script>${read('public/shared/vendor/three/three.min.js')}</script>

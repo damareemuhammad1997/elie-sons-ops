@@ -41,6 +41,7 @@ function saveProduct(ctx, id, b) {
     if (b.supplier !== undefined) row.supplier = b.supplier ? String(b.supplier).slice(0, 80) : null;
     if (b.supplier_url !== undefined) { if (b.supplier_url && !/^https:\/\/[^\s<>"]+$/.test(b.supplier_url)) throw new AppError(400, 'URL', 'The supplier link must start with https://'); row.supplier_url = b.supplier_url || null; }
     if (b.test_data !== undefined) row.test_data = b.test_data === true || b.test_data === 'true' ? 1 : 0;
+    if (b.photo_file_id) { row.photo_credit = null; row.photo_credit_url = null; }
     for (const k of ['model_file_id', 'photo_file_id']) if (b[k] !== undefined) { if (b[k] && !D.one('SELECT id FROM files WHERE id=?', b[k])) throw new AppError(400, 'INVALID_REFERENCE', 'File not found'); row[k] = b[k] || null; }
     if (b.model_file_id) { const f = D.one('SELECT mime FROM files WHERE id=?', b.model_file_id); if (f.mime !== 'model/gltf-binary') throw new AppError(400, 'FILE_TYPE', 'The 3D model must be a .glb file.'); }
     if (prev) { D.update('flower_products', id, row); D.audit(ctx, 'Flower shop', id, 'Item updated', { price: prev.price, stock: prev.stock, active: prev.active }, { price: row.price, stock: row.stock, active: row.active }); }
@@ -142,4 +143,17 @@ function demoCatalogue(now) {
   items.forEach((it, i) => D.insert('flower_products', { id: 'FLW-' + String(i + 1).padStart(3, '0'), name: it[0], kind: it[1], description: it[2], price: it[3], stock: it[4], lead_hours: it[5], visual: JSON.stringify(visualFrom(it[6], it[1])), active: it[9] === 0 ? 0 : 1, created_at: now || Date.now(), supplier: it[7], supplier_url: it[8], test_data: it[7] === DM ? 1 : 0 }));
   return items.length;
 }
-module.exports.demoCatalogue = demoCatalogue;
+/** Placeholder photos for the test catalogue (free Pexels photos, see server/demo/flowers/README.md), attached to items that have none. */
+function demoPhotos() {
+  const fs = require('fs'), path = require('path'), dir = path.join(__dirname, '..', 'demo', 'flowers'); let ids = {}; try { ids = JSON.parse(fs.readFileSync(path.join(dir, 'pexels-ids.json'), 'utf8')); } catch (e) { return 0; }
+  let n = 0;
+  for (const [itemId, pid] of Object.entries(ids)) {
+    const p = D.one('SELECT id, photo_file_id FROM flower_products WHERE id=?', itemId), f = path.join(dir, itemId + '.jpg'); if (!p || p.photo_file_id || !fs.existsSync(f)) continue;
+    const buf = fs.readFileSync(f), h = require('crypto').createHash('sha256').update(buf).digest('hex'), fp = path.join(D.dataDir, 'files', h);
+    if (!fs.existsSync(fp)) fs.writeFileSync(fp, buf, { mode: 0o600 });
+    const fid = 'F-DEMO-' + itemId; if (!D.one('SELECT id FROM files WHERE id=?', fid)) D.insert('files', { id: fid, sha256: h, mime: 'image/jpeg', size: buf.length, name: itemId + '.jpg', uploaded_by: 'system', uploaded_at: Date.now(), purpose: 'demo flower photo' });
+    D.update('flower_products', itemId, { photo_file_id: fid, photo_credit: 'Pexels', photo_credit_url: 'https://www.pexels.com/photo/' + pid + '/' }); n++;
+  }
+  return n;
+}
+module.exports.demoCatalogue = demoCatalogue; module.exports.demoPhotos = demoPhotos;

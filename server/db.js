@@ -142,7 +142,7 @@ function migrate() {
   add('expenses', 'alloc_basis', 'TEXT'); add('expenses', 'alloc', 'TEXT'); add('bookings', 'actual', 'INTEGER NOT NULL DEFAULT 0'); add('period_locks', 'exceptions', 'TEXT'); add('gps_points', 'cid', 'TEXT'); add('finance_payments', 'note', 'TEXT'); add('finance_payments', 'authorised_by', 'TEXT');
   add('users', 'mfa_last', 'INTEGER');
   [['client_type', 'TEXT'], ['intake_status', 'TEXT'], ['sfr_id', 'TEXT'], ['sales_by', 'TEXT'], ['caller_name', 'TEXT'], ['caller_phone', 'TEXT'], ['caller_relation', 'TEXT'], ['death_address', 'TEXT'], ['activated_at', 'INTEGER'], ['activated_by', 'TEXT'], ['call_sheet', 'TEXT'], ['loc_token', 'TEXT'], ['loc_token_exp', 'INTEGER']].forEach(([c, t]) => add('cases', c, t));
-  [['supplier', 'TEXT'], ['supplier_url', 'TEXT'], ['test_data', 'INTEGER']].forEach(([c, t]) => add('flower_products', c, t)); [['delivery', 'TEXT'], ['delivery_fee', 'REAL']].forEach(([c, t]) => add('flower_orders', c, t)); add('audit_log', 'hv', 'INTEGER'); add('events', 'received_at', 'INTEGER');
+  [['supplier', 'TEXT'], ['supplier_url', 'TEXT'], ['test_data', 'INTEGER'], ['photo_credit', 'TEXT'], ['photo_credit_url', 'TEXT']].forEach(([c, t]) => add('flower_products', c, t)); [['delivery', 'TEXT'], ['delivery_fee', 'REAL']].forEach(([c, t]) => add('flower_orders', c, t)); add('audit_log', 'hv', 'INTEGER'); add('events', 'received_at', 'INTEGER');
   db.exec('DROP TRIGGER IF EXISTS bookings_no_overlap_ins; DROP TRIGGER IF EXISTS bookings_no_overlap_upd;');
 }
 function open(dir, file) {

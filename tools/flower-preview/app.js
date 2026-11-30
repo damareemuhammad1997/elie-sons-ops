@@ -2,7 +2,7 @@
 /* Standalone preview of the flower shop module (same rules as the Operations system's module, data kept in this browser only). */
 (function () {
   const $ = s => document.querySelector(s), E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const HR = 3600e3, KEY = 'es-flower-preview-v2', TZ = 4 * HR;
+  const HR = 3600e3, KEY = 'es-flower-preview-v3', TZ = 4 * HR;
   const rs = v => 'Rs ' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const localIso = ms => new Date(ms + TZ).toISOString().slice(0, 16), fromLocal = s => Date.parse(s + ':00Z') - TZ;
   const fdt = ms => { const d = new Date(ms + TZ); return d.getUTCDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear() + ' ' + d.toISOString().slice(11, 16); };
@@ -16,10 +16,11 @@
       cases: [{ id: 'FC-2026-0010', deceased: 'Gisèle Rivière (synthetic)', service: 'Burial', ceremony: 'CH-STT', funeral_at: day(1, '14:00') }, { id: 'FC-2026-0011', deceased: 'Raymond Bhunjun (synthetic)', service: 'Cremation', ceremony: 'TE-KAY', funeral_at: day(2, '11:00') }, { id: 'FC-2026-0014', deceased: 'Vijay Ramsamy (synthetic)', service: 'Burial', ceremony: 'CH-SL', funeral_at: day(3, '10:30') }] };
   }
   let S; try { S = JSON.parse(localStorage.getItem(KEY)) || fresh(); if (!S.items.some(p => 'supplier' in p)) S = fresh(); } catch (e) { S = fresh(); }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S, (k, v) => k === 'model_url' || k === 'photo_url' ? undefined : v)); } catch (e) { } };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S, (k, v) => k === 'model_url' || k === 'photo_url' || k === 'photo_data' ? undefined : v)); } catch (e) { } };
+  const PHOTOS = Object.fromEntries(BASE_ITEMS.map(p => [p.id, p.photo_data]));
   const local = {}; // files chosen on this computer (not saved after a reload)
   const item = id => S.items.find(p => p.id === id);
-  const view = p => Object.assign({}, p, local[p.id] || {});
+  const view = p => Object.assign({ photo_url: PHOTOS[p.id] || null }, p, local[p.id] || {});
   const avail = p => p.active && (p.stock == null || p.stock > 0);
   const availText = p => !p.active ? 'Not offered' : p.stock == null ? 'Made to order · ' + p.lead_hours + ' h' : p.stock > 0 ? p.stock + ' available' : 'Out of stock';
   function toast(m, bad) { const d = document.createElement('div'); d.textContent = m; if (bad) d.className = 'bad'; $('#toast').appendChild(d); setTimeout(() => d.remove(), bad ? 7000 : 3500); }
@@ -51,13 +52,17 @@
   /* ---------- 3D ---------- */
   function thumbs(root) { root.querySelectorAll('[data-thumb]').forEach(el => { const p = view(item(el.dataset.thumb)); if (p.photo_url && !p.model_url) { el.innerHTML = `<img alt="" src="${p.photo_url}"><span class="b3d">3D</span>`; return; } Flowers3D.thumb(p).then(u => { el.innerHTML = `<img alt="${E(p.name)}" src="${u}"><span class="b3d">3D</span>`; }).catch(() => { el.textContent = '3D view unavailable on this computer'; }); }); }
   let close3d = null;
-  async function show3d(p) {
-    p = view(p); $('#v3d').hidden = false; $('#v3dTitle').textContent = p.name; $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading the 3D view…</p>';
-    $('#v3dInfo').innerHTML = `<b>${E(p.kind)}</b> · ${rs(p.price)} · ${E(availText(p))}${p.description ? '<br>' + E(p.description) : ''}<br><span class="note">${p.model_url ? 'Uploaded 3D model.' : '3D model built from the description (flowers, colours, shape).'}</span>`;
-    try { if (close3d) close3d(); close3d = await Flowers3D.view($('#v3dCanvas'), p); } catch (e) { $('#v3dCanvas').innerHTML = `<p class="iss bad" style="margin:16px">${E(e.message)}</p>`; }
+  let cur3d = null;
+  async function show3d(p, force3d) {
+    p = view(p); cur3d = p; $('#v3d').hidden = false; $('#v3dTitle').textContent = p.name;
+    $('#v3dInfo').innerHTML = `<b>${E(p.kind)}</b> · ${rs(p.price)} · ${E(availText(p))}${p.supplier ? ' · ' + E(p.supplier) + (p.supplier_url ? ` (<a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>)` : '') : ''}${p.description ? '<br>' + E(p.description) : ''}<br><span class="note">${p.model_url ? 'Uploaded 3D model.' : '3D model built from the description (flowers, colours, shape).'}${p.photo_credit ? ` · photo: <a href="${E(p.photo_credit_url)}" target="_blank" rel="noopener noreferrer">${E(p.photo_credit)}</a> (placeholder until Elie &amp; Sons' own photo)` : ''}</span>`;
+    if (close3d) { close3d(); close3d = null; }
+    if (p.photo_url && !p.model_url && !force3d) { $('#v3dCanvas').innerHTML = `<div class="v3dphoto"><img alt="${E(p.name)}" src="${p.photo_url}"><button class="btn pri" data-turn>Turn in 3D</button></div>`; return; }
+    $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading the 3D view…</p>';
+    try { close3d = await Flowers3D.view($('#v3dCanvas'), p); if (p.photo_url) { const bt = document.createElement('button'); bt.className = 'btn sm v3dback'; bt.dataset.back = '1'; bt.textContent = 'Back to the photo'; $('#v3dCanvas').appendChild(bt); } } catch (e) { $('#v3dCanvas').innerHTML = `<p class="iss bad" style="margin:16px">${E(e.message)}</p>`; }
   }
   function card(p, o) {
-    return `<div class="flcard ${avail(p) ? '' : 'off'}"><div class="flimg" data-v3d="${E(p.id)}" data-thumb="${E(p.id)}">Preparing 3D view…</div><div class="flbody"><b>${E(p.name)}</b><span class="small muted">${E(p.kind)}</span><span class="pr">${rs(p.price)}</span><span class="small">${E(availText(p))}</span>${p.supplier ? `<span class="small muted">${E(p.supplier)}${p.test_data ? ' · test data' : ''}${p.supplier_url ? ` · <a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>` : ''}</span>` : ''}
+    return `<div class="flcard ${avail(p) ? '' : 'off'}"><div class="flimg" data-v3d="${E(p.id)}" data-thumb="${E(p.id)}">Preparing 3D view…</div><div class="flbody"><b>${E(p.name)}</b><span class="small muted">${E(p.kind)}</span><span class="pr">${rs(p.price)}</span><span class="small">${E(availText(p))}</span>${p.supplier ? `<span class="small muted">${E(p.supplier)}${p.test_data ? ' · test data' : ''}${p.supplier_url ? ` · <a href="${E(p.supplier_url)}" target="_blank" rel="noopener noreferrer">see it at the supplier ↗</a>` : ''}</span>` : ''}${p.photo_credit ? `<span class="small muted">Photo: <a href="${E(p.photo_credit_url)}" target="_blank" rel="noopener noreferrer">${E(p.photo_credit)}</a> (placeholder)</span>` : ''}
      ${o.order ? `<div class="qrow"><input type="number" min="0" step="1" value="0" data-q="${E(p.id)}" aria-label="Quantity"><input placeholder="Ribbon text (optional)" data-rb="${E(p.id)}" style="flex:1"></div>` : ''}
      ${o.manage ? `<div class="qrow"><button class="btn sm" data-edit="${E(p.id)}">Edit</button>${p.stock == null ? '' : `<button class="btn sm" data-stock="${E(p.id)}">Stock</button>`}</div>` : ''}</div></div>`;
   }
@@ -73,7 +78,7 @@
       <div class="fg"><label class="f w2">Funeral case<select id="cs">${S.cases.map(x => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${x.id} · ${E(x.deceased)} · ${x.service} ${fdt(x.funeral_at)}</option>`).join('')}</select></label>
       <label class="f w2">Deliver to *<select id="dto">${PLACES.map(p => `<option value="${p[0]}" ${p[0] === c.ceremony ? 'selected' : ''}>${E(p[1])}</option>`).join('')}</select></label><label class="f">Deliver at *<input type="datetime-local" id="dat" value="${localIso(c.funeral_at - HR)}"></label>
       <label class="f w2">Delivery *<select id="dkind">${DELIV.map(o => `<option value="${o.key}">${E(o.label)} — ${o.fee ? rs(o.fee) : 'no charge'}</option>`).join('')}</select></label><label class="f">Ordered by / for (family member)<input id="ofor"></label><label class="f w2">Card message<input id="card"></label><label class="f w3">Note for the florist<input id="note"></label></div>
-      <p class="note" style="margin:10px 0 8px">Only available items are shown. Click a picture to turn it in 3D. Enter a quantity on each item you want; stock is reserved when you confirm.</p>
+      <p class="note" style="margin:10px 0 8px">Only available items are shown. Click a picture to enlarge it or turn it in 3D. Enter a quantity on each item you want; stock is reserved when you confirm.</p>
       <div class="flgrid" id="grid">${items.map(p => card(p, { order: true })).join('')}</div>
       <div class="fltotal"><p class="err" id="err"></p><div class="bar"><b id="sum">No item chosen</b><span class="sp"></span><button class="btn pri" id="go" disabled>Confirm order</button></div></div></div>
       <div class="panel" style="margin-top:12px"><h3>Flowers already ordered for ${c.id}</h3>${mine.length ? table(mine, false) : '<p class="muted">No flowers ordered yet.</p>'}</div>`;
@@ -98,7 +103,7 @@
     $('#flt').onchange = e => { flt = e.target.value; render(); };
   }
   function catalogueView() {
-    $('#view').innerHTML = `${S.items.some(p => p.test_data) ? '<div class="iss warn">Testing phase: items marked “test data” come from DodoMarket\'s public funeral range (names and prices, with a link to see each one on their site). Pictures are 3D placeholders until Elie &amp; Sons uploads its own photos.</div>' : ''}<div class="bar"><span class="note">Click a picture to turn the tribute in 3D. The florist edits items and stock here.</span><span class="sp"></span><button class="btn pri" data-edit="">+ Add item</button></div><div class="flgrid" id="grid">${S.items.map(p => card(p, { manage: true })).join('')}</div>`;
+    $('#view').innerHTML = `${S.items.some(p => p.test_data) ? '<div class="iss warn">Testing phase: items marked “test data” come from DodoMarket\'s public funeral range (names and prices, with a link to see each one on their site). Photos are free Pexels pictures of similar arrangements, as placeholders until Elie &amp; Sons uploads its own photos.</div>' : ''}<div class="bar"><span class="note">Click a picture to enlarge it or turn it in 3D. The florist edits items and stock here.</span><span class="sp"></span><button class="btn pri" data-edit="">+ Add item</button></div><div class="flgrid" id="grid">${S.items.map(p => card(p, { manage: true })).join('')}</div>`;
     thumbs($('#grid'));
   }
   /* ---------- florist: edit item with live 3D preview ---------- */
@@ -130,7 +135,8 @@
   function closeModal() { if (closePrev) closePrev(); closePrev = null; $('#modal').classList.remove('on'); $('#mBody').innerHTML = ''; }
   function stockItem(id) { const p = item(id), n = prompt('Stock of "' + p.name + '" is ' + p.stock + '.\nQuantity received (+) or removed (−):'); if (n == null || n === '') return; const d = Math.trunc(+n); if (!d) return toast('Enter a whole number.', true); if (p.stock + d < 0) return toast('Stock cannot go below zero.', true); const why = prompt('Reason (e.g. delivery from grower, damaged):'); if (!why) return toast('A reason is required.', true); p.stock += d; save(); toast('Stock now ' + p.stock + '.'); render(); }
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-tab],[data-v3d],[data-edit],[data-stock],[data-st],[data-close],[data-close3d],#reset'); if (!t) return;
+    const t = e.target.closest('[data-tab],[data-v3d],[data-edit],[data-stock],[data-st],[data-close],[data-close3d],[data-turn],[data-back],#reset'); if (!t) return;
+    if (t.dataset.turn != null) return show3d(cur3d, true); if (t.dataset.back) return show3d(cur3d, false);
     if (t.dataset.tab) { tab = t.dataset.tab; render(); }
     else if (t.dataset.v3d) { e.preventDefault(); const p = item(t.dataset.v3d); if (p) show3d(p); }
     else if (t.dataset.edit != null) editItem(t.dataset.edit);
