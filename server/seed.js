@@ -92,7 +92,7 @@ function master(env) {
   // user accounts — individual sign-in for every person
   const U = (username, role, emp, scope) => D.insert('users', { id: 'U-' + username, username, pass_hash: A.hashPassword(PW), role, employee_id: emp || null, entity_scope: (scope || {}).e || '*', branch_scope: (scope || {}).b || '*', active: 1, failed: 0, locked_until: 0, must_change: env === 'production' ? 1 : 0, created: now });
   U('admin', 'Super Administrator'); U('exec', 'Executive Management'); U('finance', 'Finance Manager'); U('finance2', 'Finance Manager'); U('fleet', 'Fleet Manager', 'E09'); U('fleet2', 'Maintenance Officer'); U('ops', 'Operations Manager', 'E01'); U('dispatcher', 'Dispatcher', 'E07'); U('dispatcher2', 'Dispatcher');
-  U('coordinator', 'Funeral Coordinator', 'E03'); U('qc', 'QC Officer'); U('platform', 'Platform Agent'); U('sales', 'Sales Officer'); U('planning', 'Planning Officer'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
+  U('coordinator', 'Funeral Coordinator', 'E03'); U('qc', 'QC Officer'); U('platform', 'Platform Agent'); U('sales', 'Sales Officer'); U('planning', 'Planning Officer'); U('florist', 'Florist'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
   [['jeanmarc', 'E01', 'Team Leader'], ['ravi', 'E02', 'Driver'], ['kevin', 'E04', 'Driver'], ['fabrice', 'E05', 'Funeral Assistant'], ['nadeem', 'E06', 'Driver'], ['vikash', 'E08', 'Funeral Assistant'], ['yannick', 'E10', 'Driver'], ['anil', 'E11', 'Driver'], ['chris', 'E12', 'Funeral Assistant']].concat([['sfr', 'E13', 'SFR'], ['sfr2', 'E14', 'SFR']]).forEach(x => U(x[0], x[2], x[1]));
   // office and field accounts of the same person stay linked to the employee record, so maker-checker controls recognise them
   // contracts (mirror of the funeral contract system for integration testing)
@@ -246,6 +246,7 @@ function operationsNow(now) {
   M.commit(Object.assign(disp, { now }), { case: { deceased: 'Raymond Bhunjun (synthetic)', service_type: 'Cremation', loc_deceased: 'H-JEE', funeral_home: 'FH-RH', ceremony: 'TE-KAY', cemetery: 'CRE-PAS', branch_id: 'B1', funeral_at: localIso(at(addDays(today, 2), '11:00')) }, template: 'CREMATION', missions: g3.missions.map(m => Object.assign(m, { runs: m.runs.filter(r => !r.optional) })), assign: false });
   clockOutAll(now - 2 * HR);
   intakeDemo(now);
+  require('./engine/flowers').demoCatalogue(now);
 }
 /* Sample calls: one still to sort, one quotation (potential client), one active case waiting for its transfer team. */
 function intakeDemo(now) {

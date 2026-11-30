@@ -45,6 +45,6 @@
     };
   }
   function fileToB64(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(file); }); }
-  async function upload(api, file, purpose) { if (!file) return null; const mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/jpeg'); const data = await fileToB64(file); return (await api('POST', '/api/files', { name: file.name, mime, data, purpose })).id; }
+  async function upload(api, file, purpose) { if (!file) return null; const mime = /\.glb$/i.test(file.name) ? 'model/gltf-binary' : file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/jpeg'); const data = await fileToB64(file); return (await api('POST', '/api/files', { name: file.name, mime, data, purpose })).id; }
   g.ES = { esc, ymd, hm, localIso, fromLocal, fd, fdt, dur, rs, rs0, n1, ago, T, setLang, get lang() { return lang; }, makeApi, upload, fileToB64 };
 })(window);

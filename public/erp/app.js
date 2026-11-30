@@ -15,7 +15,7 @@ const ro = () => S.me && S.me.readOnly;
 /* ---------- navigation (8 role-based groups) ---------- */
 const NAV = {
   dashboard: { t: 'Dashboard', pages: [['home', 'Dashboard', 'dashboard.read']] },
-  operations: { t: 'Funeral Operations', pages: [['status', 'Funeral status', 'case.read'], ['intake', 'New call', 'intake.write'], ['sales', 'Sales operation', 'sales.write|intake.write'], ['transfers', 'Transfer requests', 'transfer.allocate'], ['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
+  operations: { t: 'Funeral Operations', pages: [['status', 'Funeral status', 'case.read'], ['intake', 'New call', 'intake.write'], ['sales', 'Sales operation', 'sales.write|intake.write'], ['transfers', 'Transfer requests', 'transfer.allocate'], ['flowers', 'Flower shop', 'flowers.order|flowers.shop'], ['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
   planning: { t: 'Resource Planning', pages: [['calendar', 'Resource calendar', 'case.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   fleet: { t: 'Fleet Management', pages: [['vehicles', 'Vehicles', 'fleet.read'], ['compliance', 'Compliance', 'fleet.read'], ['maintenance', 'Maintenance', 'fleet.read'], ['energy', 'Fuel & electricity', 'fleet.read'], ['odometer', 'Odometer review', 'fleet.read'], ['incidents', 'Incidents', 'fleet.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   staff: { t: 'Staff & Attendance', pages: [['employees', 'Employees', 'staff.read'], ['timesheets', 'Timesheets', 'staff.read'], ['schedules', 'Schedules', 'staff.read'], ['payroll', 'Payroll exports', 'payroll.export|audit.read']] },
@@ -81,7 +81,7 @@ function fields(list) {
     if (f.t === 'select') inp = `<select name="${f.k}"${req}>${f.blank !== false ? '<option value="">—</option>' : ''}${(f.o || []).map(o => Array.isArray(o) ? opt(o[0], o[1], v) : opt(o, o, v)).join('')}</select>`;
     else if (f.t === 'textarea') inp = `<textarea name="${f.k}"${req}>${E(v)}</textarea>`;
     else if (f.t === 'check') return `<label class="f ${cls}" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="${f.k}"${v ? ' checked' : ''}> ${E(f.l)}</label>`;
-    else if (f.t === 'file') inp = `<input type="file" name="${f.k}" accept="image/*,application/pdf"${req}>`;
+    else if (f.t === 'file') inp = `<input type="file" name="${f.k}" accept="${f.accept || 'image/*,application/pdf'}"${req}>`;
     else if (f.t === 'html') return `<div class="${cls || 'w3'}">${f.html}</div>`;
     else inp = `<input name="${f.k}" type="${{ datetime: 'datetime-local', number: 'number' }[f.t] || f.t || 'text'}" value="${E(v)}"${f.t === 'number' ? ' step="any"' : ''}${req}>`;
     return `<label class="f ${cls}">${E(f.l)}${f.req ? ' *' : ''}${inp}${f.help ? `<span class="note">${E(f.help)}</span>` : ''}</label>`;
@@ -91,7 +91,7 @@ function readForm(root) {
   const o = {}; root.querySelectorAll('[name]').forEach(el => { if (el.type === 'checkbox') o[el.name] = el.checked; else if (el.type === 'file') o[el.name] = el.files[0] || null; else if (el.type === 'datetime-local') o[el.name] = el.value || null; else o[el.name] = el.value; }); return o;
 }
 function openModal(title, html) { $('#mTitle').textContent = title; $('#mBody').innerHTML = html; $('#modal').classList.add('on'); const f = $('#mBody').querySelector('input,select,textarea'); if (f) f.focus(); }
-function closeModal() { $('#modal').classList.remove('on'); $('#mBody').innerHTML = ''; if (S.stale) refresh(); }
+function closeModal() { $('#modal').classList.remove('on'); $('#modal .mbox').classList.remove('wide'); $('#mBody').innerHTML = ''; if (S.stale) refresh(); }
 ACT.closeModal = closeModal;
 /** Ask for input, submit to server, show refusal reasons inline; refresh on success. */
 function ask(title, list, label, fn, opts) {
@@ -236,7 +236,7 @@ async function caseDetail(v, id) {
   v.innerHTML = `<div class="bar"><a href="#/operations/cases">← ${T('Funeral cases')}</a><h2 style="margin:0">${E(c.id)}</h2>${badge(c.status)}<span class="sp"></span>
    ${can('case.write') && !ro() ? `<button class="btn" data-act="caseEdit" data-id="${E(c.id)}">Amend case</button><button class="btn pri" data-go="#/operations/wizard/${E(c.id)}">+ Add mission to this case</button>` : ''}</div>
   ${caseSummary(d, k)}
-  <div id="inPanel"></div><div id="fsPanel"></div>
+  <div id="inPanel"></div><div id="fsPanel"></div><div id="flPanel"></div>
   <div class="grid g2"><div class="panel"><h3>Case</h3>${kv([['Contract', E(c.contract_no || 'Non-contractual service')], ['Deceased', E(c.deceased)], ['Internal ID code', `<code>${E(c.internal_ref)}</code> <span class="note">printed on the identification tag; scanned at collection and handover</span>`], ['Service type', E(c.service_type)], ['Date of death', fd(c.dod)], ['Contact', E(c.contact)], ['Place of collection', E(loc(c.loc_deceased))], ['Funeral home', E(loc(c.funeral_home))], ['Ceremony', E(loc(c.ceremony))], ['Cemetery / crematorium', E(loc(c.cemetery))], ['Funeral date & time', fdt(c.funeral_at)], ['Instructions', E(c.instructions)], ['Registered', fdt(c.registered) + ' by ' + E(c.created_by)]])}</div>
   <div class="panel"><h3>Cost of this case</h3><p class="note">Each run is counted once, in the bucket of its current cost status. Approved costs are locked versions.</p>
    <div class="grid g3">${['Budgeted', 'Planned', 'Committed', 'Provisional actual', 'Approved actual', 'Final'].map(s => `<div><div class="small muted">${T(s)}</div><div class="big" style="font-size:20px">${rs(B[s])}</div></div>`).join('')}</div>
@@ -246,7 +246,7 @@ async function caseDetail(v, id) {
   <div class="grid g2"><div class="panel"><h3>Chain of custody</h3>${tbl([['When', h => fdt(h.at)], ['Event', h => E(h.kind)], ['Location', h => E(h.location)], ['Released by', 'releasing_party'], ['Received by', 'receiving_party'], ['Document', 'doc_ref'], ['Identity check', h => E(h.id_method) + (h.id_verified ? ' ' + badge('Verified') : '') + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')], ['Staff', h => E(h.employee)]], d.custody, { empty: 'No custody events recorded yet.' })}</div>
   <div class="panel"><h3>Incidents & expenses</h3>${tbl([['Incident', 'id'], ['When', i => fdt(i.at)], ['Category', 'category'], ['Status', i => badge(i.status)]], d.incidents, { empty: 'No incidents.' })}${tbl([['Expense', 'id'], ['Category', 'category'], ['Gross', x => rs(x.gross), 'r'], ['Status', x => badge(x.status)]], d.expenses, { empty: 'No direct expenses.' })}</div></div>
   ${d.audit.length ? `<h2>History</h2>${auditTable(d.audit.slice(0, 60))}` : ''}`;
-  S.case = c; caseIntakePanel(c.id); caseStatusPanel(c.id);
+  S.case = c; caseIntakePanel(c.id); caseStatusPanel(c.id); caseFlowersPanel(c.id);
 }
 function caseSummary(d, k) {
   const st = k.completion || {}, sumL = f => k.lines.reduce((t, l) => t + (f(l.cost) || 0), 0), other = (k.otherExpenses || []).reduce((t, x) => t + x.net, 0);
@@ -674,3 +674,74 @@ ACT.inActivate = () => ask('Activate case ' + S.case.id, [{ k: 'service_type', l
   b => api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/activate', b), { intro: '<p class="note">The family has confirmed. The SFR is told to go to the place of death.</p>', ok: 'Case activated.' });
 ACT.inTransfer = () => ask('Request transfer vehicle — ' + S.case.id, [{ k: 'wanted_at', l: 'Team wanted at the place of death at', t: 'datetime', v: ES.localIso(Date.now() + 45 * 60e3), req: true }, { k: 'note', l: 'Note for the QC Officer', t: 'textarea', w: 'w3' }], 'Send to QC Officer',
   b => api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/transfer-request', b), { ok: 'Transfer requested — the QC Officer is alerted.' });
+
+/* ======================================================================= FLOWER SHOP (catalogue with 3D visuals; orders from a funeral; florist's preparation) */
+const flFetch = async id => (await api('GET', '/api/files/' + encodeURIComponent(id))).blob;
+const flAvail = p => !p.active ? 'Not offered' : p.made_to_order ? 'Made to order · ' + p.lead_hours + ' h' : p.stock > 0 ? p.stock + ' available' : 'Out of stock';
+function flThumbs(root, items) { root.querySelectorAll('[data-thumb]').forEach(el => { const p = items.find(x => x.id === el.dataset.thumb); if (!p) return; if (p.photo_file_id && !p.model_file_id) { flFetch(p.photo_file_id).then(b => { el.innerHTML = `<img alt="" src="${URL.createObjectURL(b)}"><span class="b3d">3D</span>`; }).catch(() => { }); return; } Flowers3D.thumb(p, { fetchFile: flFetch }).then(u => { el.innerHTML = `<img alt="${E(p.name)}" src="${u}"><span class="b3d">3D</span>`; }).catch(e => { el.textContent = '3D view unavailable'; }); }); }
+let close3d = null;
+async function show3d(p) {
+  $('#v3d').hidden = false; $('#v3dTitle').textContent = p.name; $('#v3dCanvas').innerHTML = '<p class="note" style="padding:20px">Loading the 3D view…</p>';
+  $('#v3dInfo').innerHTML = `<b>${E(p.kind)}</b> · ${rs(p.price)} · ${E(flAvail(p))}${p.description ? '<br>' + E(p.description) : ''}${p.model_file_id ? '' : '<br><span class="note">3D model built from the description (flowers, colours, shape). The shop can upload its own 3D model.</span>'}`;
+  try { if (close3d) close3d(); close3d = await Flowers3D.view($('#v3dCanvas'), p, { fetchFile: flFetch }); } catch (e) { $('#v3dCanvas').innerHTML = `<p class="iss bad" style="margin:16px">${E(e.message)}</p>`; }
+}
+ACT.close3d = () => { if (close3d) close3d(); close3d = null; $('#v3d').hidden = true; };
+ACT.view3d = d => { const p = (S.flCat || []).find(x => x.id === d.id) || (S.flLines || []).find(x => x.product_id === d.id); if (p) show3d(p.product_id ? Object.assign({}, p, { id: p.product_id }) : p); };
+function flCard(p, o) {
+  o = o || {}; const ok = p.available || o.manage;
+  return `<div class="flcard ${p.available ? '' : 'off'}"><div class="flimg" data-act="view3d" data-id="${E(p.id)}" data-thumb="${E(p.id)}">Preparing 3D view…</div><div class="flbody"><b>${E(p.name)}</b><span class="small muted">${E(p.kind)}</span><span class="pr">${rs(p.price)}</span><span class="small">${E(flAvail(p))}</span>
+   ${o.order && p.available ? `<div class="qrow"><input type="number" min="0" step="1" value="0" data-q="${E(p.id)}" aria-label="Quantity"><input placeholder="Ribbon text (optional)" data-rb="${E(p.id)}" style="flex:1"></div>` : ''}
+   ${o.manage ? `<div class="qrow"><button class="btn sm" data-act="flEdit" data-id="${E(p.id)}">Edit</button>${p.made_to_order ? '' : `<button class="btn sm" data-act="flStock" data-id="${E(p.id)}">Stock</button>`}</div>` : ''}</div></div>`;
+}
+PAGES.flowers = async v => {
+  const tab = S.flTab || (can('flowers.shop') ? 'orders' : 'catalogue'), shop = can('flowers.shop') && !ro();
+  const head = `<div class="bar">${['orders', 'catalogue'].map(t => `<button class="btn ${t === tab ? 'pri' : ''}" data-act="flTab" data-t="${t}">${t === 'orders' ? 'Orders to prepare' : 'Catalogue'}</button>`).join('')}<span class="sp"></span>${tab === 'catalogue' && shop ? '<button class="btn pri" data-act="flEdit">+ Add item</button>' : ''}</div>`;
+  if (tab === 'catalogue') {
+    const d = await api('GET', '/api/flowers/catalogue' + (shop ? '?all=1' : '')); S.flCat = d.items; S.flMeta = d;
+    v.innerHTML = head + `<p class="note">Click a picture to turn the tribute in 3D. Orders are placed from the funeral case (Funeral cases → case → Flowers).</p><div class="flgrid">${d.items.map(p => flCard(p, { manage: shop })).join('')}</div>`;
+    flThumbs(v, d.items); return;
+  }
+  const q = S.flQ || '', list = await api('GET', '/api/flowers/orders' + (q ? '?status=' + encodeURIComponent(q) : ''));
+  v.innerHTML = head + `<div class="bar"><select id="flQ">${[['', 'To prepare and deliver'], ['Delivered', 'Delivered'], ['Cancelled', 'Cancelled'], ['all', 'All']].map(o => opt(o[0], o[1], q)).join('')}</select><span class="note">Sorted by delivery time. Live.</span></div>
+   ${tbl([['Order', o => `<b>${E(o.id)}</b><div class="small muted">${E(o.ordered_by)} · ${fdt(o.ordered_at)}</div>`], ['Case', o => caseLink(o.case_id)], ['Deliver', o => `<b>${fdt(o.deliver_at)}</b><div class="small">${E(o.deliver_name)}</div>`], ['Items', o => o.lines.map(l => `${l.qty} × ${E(l.name)}${l.ribbon ? `<div class="small muted">ribbon: “${E(l.ribbon)}”</div>` : ''}`).join('<br>') + (o.card ? `<div class="small">card: “${E(o.card)}”</div>` : '')], ['Total', o => rs(o.total), 'r'], ['Status', o => badge(o.status === 'Ordered' ? 'Pending' : o.status === 'Preparing' ? 'In Progress' : o.status === 'Ready' ? 'Confirmed' : o.status) + ' ' + E(o.status)],
+     ['', o => (can('flowers.shop') && !ro() ? o.next.filter(n => n !== 'Cancelled').map(n => `<button class="btn sm pri" data-act="flSet" data-id="${E(o.id)}" data-s="${n}">${E({ Preparing: 'Start preparing', Ready: 'Mark ready', Delivered: 'Mark delivered' }[n])}</button>`).join(' ') : '') + (o.next.includes('Cancelled') && !ro() ? ` <button class="btn sm" data-act="flSet" data-id="${E(o.id)}" data-s="Cancelled">Cancel</button>` : '')]], list, { empty: 'No order.' })}`;
+  $('#flQ').onchange = e => { S.flQ = e.target.value; render(); };
+};
+ACT.flTab = d => { S.flTab = d.t; render(); };
+ACT.flSet = d => { const fl = d.s === 'Cancelled' ? [{ k: 'reason', l: 'Reason for cancelling (stock is returned)', req: true, w: 'w3' }] : d.s === 'Delivered' ? [{ k: 'received_by', l: 'Received by (name at the venue)', w: 'w3' }] : [];
+  if (!fl.length) return act(api('POST', '/api/flowers/orders/' + encodeURIComponent(d.id) + '/status', { status: d.s }), 'Order ' + d.s.toLowerCase() + '.');
+  ask(d.s === 'Cancelled' ? 'Cancel order ' + d.id : 'Delivered — ' + d.id, fl, 'Save', b => api('POST', '/api/flowers/orders/' + encodeURIComponent(d.id) + '/status', Object.assign({ status: d.s }, b))); };
+ACT.flStock = d => { const p = S.flCat.find(x => x.id === d.id); ask('Stock — ' + p.name, [{ k: 'delta', l: 'Received (+) or removed (−), now ' + p.stock, t: 'number', req: true }, { k: 'reason', l: 'Reason (e.g. delivery from grower, damaged)', req: true, w: 'w2' }], 'Save', b => api('POST', '/api/flowers/products/' + encodeURIComponent(p.id) + '/stock', b), { ok: 'Stock updated.' }); };
+ACT.flEdit = d => {
+  const p = d.id ? S.flCat.find(x => x.id === d.id) : { kind: 'Bouquet', visual: { flowers: [{ type: 'rose', color: '#ffffff', share: 1 }] }, active: 1, lead_hours: 0, stock: 0 }, M = S.flMeta, vf = p.visual.flowers || [];
+  const fl = (i, k) => (vf[i] || {})[k];
+  ask(d.id ? 'Edit — ' + p.name : 'Add an item', [{ k: 'name', l: 'Name', v: p.name, req: true, w: 'w2' }, { k: 'kind', l: 'Type', t: 'select', o: M.kinds, v: p.kind, req: true }, { k: 'description', l: 'Description', v: p.description, w: 'w3' }, { k: 'price', l: 'Price (Rs)', t: 'number', v: p.price, req: true }, { k: 'stock', l: 'Stock', t: 'number', v: p.made_to_order ? '' : p.stock }, { k: 'made_to_order', l: 'Made to order (no stock)', t: 'check', v: p.made_to_order }, { k: 'lead_hours', l: 'Lead time if made to order (hours)', t: 'number', v: p.lead_hours },
+    { t: 'html', w: 'w3', html: '<b class="small">3D visual — built from these, unless a 3D model file is uploaded</b>' }, { k: 'shape', l: 'Shape', t: 'select', o: M.shapes, v: p.visual.shape }, { k: 'stand', l: 'On an easel (standing)', t: 'check', v: p.visual.stand }, { k: 'ribbon', l: 'Ribbon colour', t: 'color', v: p.visual.ribbon || '#c9c9c9' },
+    ...[0, 1, 2].flatMap(i => [{ k: 'f' + i + 't', l: 'Flower ' + (i + 1), t: 'select', o: M.flowerTypes, v: fl(i, 'type') }, { k: 'f' + i + 'c', l: 'Colour', t: 'color', v: fl(i, 'color') || '#ffffff' }, { k: 'f' + i + 's', l: 'Share', t: 'number', v: fl(i, 'share') || (i ? '' : 1) }]),
+    { k: 'model', l: '3D model file (.glb, optional)', t: 'file', accept: '.glb,model/gltf-binary' }, { k: 'photo', l: 'Photo (optional)', t: 'file', accept: 'image/*' }, d.id && { k: 'active', l: 'Offered in the shop', t: 'check', v: p.active }].filter(Boolean), 'Save',
+    async b => { const body = { name: b.name, kind: b.kind, description: b.description, price: b.price, stock: b.stock, made_to_order: b.made_to_order, lead_hours: b.lead_hours, active: d.id ? b.active : true, visual: { shape: b.shape, stand: b.stand, ribbon: b.ribbon, flowers: [0, 1, 2].filter(i => b['f' + i + 't']).map(i => ({ type: b['f' + i + 't'], color: b['f' + i + 'c'], share: +b['f' + i + 's'] || 1 })) } };
+      if (b.modelId) body.model_file_id = b.modelId; if (b.photoId) body.photo_file_id = b.photoId;
+      return api(d.id ? 'PATCH' : 'POST', '/api/flowers/products' + (d.id ? '/' + encodeURIComponent(d.id) : ''), body); }, { ok: 'Saved.' });
+};
+async function caseFlowersPanel(id) {
+  const el = $('#flPanel'); if (!el || !(can('flowers.order') || can('flowers.shop'))) return; let d; try { d = await api('GET', '/api/cases/' + encodeURIComponent(id) + '/flowers'); } catch (e) { el.innerHTML = ''; return; }
+  S.flCase = d; const total = d.orders.filter(o => o.status !== 'Cancelled').reduce((t, o) => t + o.total, 0);
+  el.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="bar" style="margin-bottom:6px"><h3 style="margin:0">Flowers</h3>${total ? `<span class="note">${rs(total)} ordered</span>` : ''}<span class="sp"></span>${can('flowers.order') && !ro() && !['Closed', 'Cancelled'].includes(S.case.status) ? '<button class="btn sm pri" data-act="flShop">Order flowers</button>' : ''}</div>
+   ${tbl([['Order', o => `<b>${E(o.id)}</b><div class="small muted">${E(o.ordered_by)}</div>`], ['Items', o => o.lines.map(l => `${l.qty} × <a href="#" data-act="view3d" data-id="${E(l.product_id)}">${E(l.name)}</a>${l.ribbon ? ' <span class="note">“' + E(l.ribbon) + '”</span>' : ''}`).join('<br>')], ['Deliver', o => fdt(o.deliver_at) + '<div class="small">' + E(o.deliver_name) + '</div>'], ['Total', o => rs(o.total), 'r'], ['Status', o => E(o.status) + (o.delivered_at ? '<div class="small muted">' + fdt(o.delivered_at) + (o.received_by ? ' · ' + E(o.received_by) : '') + '</div>' : '')]], d.orders, { empty: 'No flowers ordered yet.' })}</div>`;
+  S.flLines = d.orders.flatMap(o => o.lines.map(l => Object.assign({}, l, { price: l.unit_price, description: '' })));
+}
+ACT.flShop = async () => {
+  const d = await api('GET', '/api/flowers/catalogue'), items = d.items.filter(p => p.available); S.flCat = d.items; const df = S.flCase.defaults, c = S.case;
+  const places = (S.ref.locations || []).filter(l => ['Church', 'Mosque', 'Temple', 'Funeral home', 'Cemetery', 'Crematorium', 'Private residence'].includes(l.type));
+  openModal('Order flowers — ' + c.id, `<form id="flF">${fields([{ k: 'deliver_to', l: 'Deliver to', t: 'select', o: places.map(l => [l.id, l.name + ' · ' + l.type]), v: df.deliver_to, req: true, w: 'w2' }, { k: 'deliver_at', l: 'Deliver at', t: 'datetime', v: df.deliver_at ? ES.localIso(df.deliver_at) : '', req: true }, { k: 'ordered_for', l: 'Ordered by / for (family member)' }, { k: 'card', l: 'Card message', w: 'w2' }, { k: 'note', l: 'Note for the florist', w: 'w3' }])}
+   <p class="note" style="margin:10px 0 8px">Only available items are shown. Click a picture to turn it in 3D. Enter a quantity on each item you want; stock is reserved when you confirm.</p>
+   <div class="flgrid" id="flG">${items.map(p => flCard(p, { order: true })).join('')}</div>
+   <div class="fltotal"><p class="err" id="flErr"></p><div class="bar"><b id="flSum">No item chosen</b><span class="sp"></span><button class="btn pri" id="flGo" disabled>Confirm order</button><button class="btn" type="button" data-act="closeModal">Cancel</button></div></div></form>`);
+  $('#modal .mbox').classList.add('wide'); flThumbs($('#flG'), items);
+  const lines = () => items.map(p => ({ product_id: p.id, qty: +($(`[data-q="${p.id}"]`) || {}).value || 0, ribbon: ($(`[data-rb="${p.id}"]`) || {}).value || '', p })).filter(l => l.qty > 0);
+  const sum = () => { const ls = lines(), t = ls.reduce((a, l) => a + l.qty * l.p.price, 0); $('#flSum').textContent = ls.length ? ls.map(l => l.qty + ' × ' + l.p.name).join(', ') + ' — ' + rs(t) : 'No item chosen'; $('#flGo').disabled = !ls.length; };
+  $('#flG').addEventListener('input', sum);
+  $('#flF').onsubmit = async ev => { ev.preventDefault(); const f = readForm(ev.target); $('#flGo').disabled = true;
+    try { const r = await api('POST', '/api/cases/' + encodeURIComponent(c.id) + '/flowers', Object.assign(f, { lines: lines().map(l => ({ product_id: l.product_id, qty: l.qty, ribbon: l.ribbon })) })); closeModal(); toast('Order ' + r.id + ' placed — ' + rs(r.total) + '. The florist is notified.'); refresh(); }
+    catch (e) { $('#flErr').textContent = errText(e); $('#flGo').disabled = false; } };
+};

@@ -150,6 +150,9 @@ function open(dir, file) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
   migrate();
   db.exec(SCHEMA);
+  db.exec('CREATE TABLE IF NOT EXISTS flower_products(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, description TEXT, price REAL NOT NULL, stock INTEGER, lead_hours REAL NOT NULL DEFAULT 0, visual TEXT, model_file_id TEXT, photo_file_id TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER)');
+  db.exec('CREATE TABLE IF NOT EXISTS flower_orders(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), status TEXT NOT NULL, deliver_to TEXT, deliver_at INTEGER, card TEXT, note TEXT, total REAL, ordered_by TEXT, ordered_at INTEGER, ordered_for TEXT, cancel_reason TEXT, delivered_at INTEGER, delivered_by TEXT, received_by TEXT)');
+  db.exec('CREATE TABLE IF NOT EXISTS flower_order_lines(id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES flower_orders(id), product_id TEXT, name TEXT, qty INTEGER NOT NULL, unit_price REAL NOT NULL, ribbon TEXT, reserved INTEGER NOT NULL DEFAULT 0)');
   db.exec('CREATE TABLE IF NOT EXISTS transfer_requests(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), from_loc TEXT, to_loc TEXT, wanted_at INTEGER, note TEXT, status TEXT NOT NULL, requested_by TEXT, requested_at INTEGER, allocated_by TEXT, allocated_at INTEGER, run_id TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS sfr_visits(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), emp_id TEXT NOT NULL, location_id TEXT, time_in INTEGER NOT NULL, time_out INTEGER, in_lat REAL, in_lng REAL, in_dist_m INTEGER, out_lat REAL, out_lng REAL, out_dist_m INTEGER, device_id TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS morgue_events(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), kind TEXT NOT NULL, at INTEGER NOT NULL, user_id TEXT, username TEXT, data TEXT, note TEXT); CREATE INDEX IF NOT EXISTS morgue_case ON morgue_events(case_id)');
