@@ -38,6 +38,9 @@ function saveProduct(ctx, id, b) {
       stock: (b.made_to_order === true || b.made_to_order === 'true') ? null : b.stock != null && b.stock !== '' ? num(b.stock, 'stock', { min: 0, max: 100000 }) : (prev ? prev.stock : 0),
       lead_hours: num(b.lead_hours != null && b.lead_hours !== '' ? b.lead_hours : prev ? prev.lead_hours : 0, 'lead time (hours)', { min: 0, max: 240 }),
       visual: JSON.stringify(visualFrom(b.visual != null ? b.visual : prev && prev.visual, kind)), active: b.active === false || b.active === 'false' ? 0 : prev && b.active == null ? prev.active : 1 };
+    if (b.supplier !== undefined) row.supplier = b.supplier ? String(b.supplier).slice(0, 80) : null;
+    if (b.supplier_url !== undefined) { if (b.supplier_url && !/^https:\/\/[^\s<>"]+$/.test(b.supplier_url)) throw new AppError(400, 'URL', 'The supplier link must start with https://'); row.supplier_url = b.supplier_url || null; }
+    if (b.test_data !== undefined) row.test_data = b.test_data === true || b.test_data === 'true' ? 1 : 0;
     for (const k of ['model_file_id', 'photo_file_id']) if (b[k] !== undefined) { if (b[k] && !D.one('SELECT id FROM files WHERE id=?', b[k])) throw new AppError(400, 'INVALID_REFERENCE', 'File not found'); row[k] = b[k] || null; }
     if (b.model_file_id) { const f = D.one('SELECT mime FROM files WHERE id=?', b.model_file_id); if (f.mime !== 'model/gltf-binary') throw new AppError(400, 'FILE_TYPE', 'The 3D model must be a .glb file.'); }
     if (prev) { D.update('flower_products', id, row); D.audit(ctx, 'Flower shop', id, 'Item updated', { price: prev.price, stock: prev.stock, active: prev.active }, { price: row.price, stock: row.stock, active: row.active }); }
@@ -58,7 +61,9 @@ function adjustStock(ctx, id, b) {
 /* ---------- orders ---------- */
 function getCase(id) { const c = D.one('SELECT * FROM cases WHERE id=?', id); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); return c; }
 /** Default delivery: the ceremony (or the morgue for a viewing), one hour before the funeral. */
-function defaults(c) { return { deliver_to: c.ceremony || c.funeral_home || c.cemetery || null, deliver_at: c.funeral_at ? c.funeral_at - HR : null }; }
+function defaults(c) { return { deliver_to: c.ceremony || c.funeral_home || c.cemetery || null, deliver_at: c.funeral_at ? c.funeral_at - HR : null, delivery: deliveryOptions() }; }
+/** Delivery options: Elie & Sons' own van (no charge), or the supplier's scheduled / same-day delivery (fees from the settings; test values from DodoMarket's published rates). */
+function deliveryOptions() { const f = D.setting('flower_delivery_fees', { scheduled: 270, same_day: 570, same_day_cutoff: '11:30' }); return [{ key: 'own', label: 'Elie & Sons van', fee: 0 }, { key: 'scheduled', label: 'Supplier — scheduled delivery (another day)', fee: f.scheduled }, { key: 'same_day', label: 'Supplier — same day (order before ' + f.same_day_cutoff + ')', fee: f.same_day, cutoff: f.same_day_cutoff }]; }
 function placeOrder(ctx, caseId, b) {
   return D.tx(() => {
     const c = getCase(caseId); ctx.scope(c.branch_id, c.entity_id);
@@ -67,6 +72,11 @@ function placeOrder(ctx, caseId, b) {
     const dflt = defaults(c), to = b.deliver_to || dflt.deliver_to; if (!to || !D.one('SELECT id FROM locations WHERE id=?', to)) throw new AppError(400, 'DELIVERY_PLACE', 'Choose where the flowers are delivered.');
     const at = b.deliver_at ? parseTime(b.deliver_at, 'delivery date and time') : dflt.deliver_at; if (!at) throw new AppError(400, 'DELIVERY_TIME', 'Choose when the flowers are delivered.');
     if (at < ctx.now) throw new AppError(400, 'PAST_DATE', 'The delivery time is in the past.');
+    const opt = deliveryOptions().find(o => o.key === (b.delivery || 'own')); if (!opt) throw new AppError(400, 'DELIVERY', 'Choose a delivery option.');
+    const today = localIso(ctx.now).slice(0, 10), sameDay = localIso(at).slice(0, 10) === today;
+    if (opt.key === 'scheduled' && sameDay) throw new AppError(409, 'DELIVERY', 'Scheduled delivery is for another day. For today choose same-day delivery or the Elie & Sons van.');
+    if (opt.key === 'same_day' && !sameDay) throw new AppError(409, 'DELIVERY', 'Same-day delivery is only for today. Choose scheduled delivery.');
+    if (opt.key === 'same_day' && localIso(ctx.now).slice(11, 16) > opt.cutoff) throw new AppError(409, 'DELIVERY', 'Same-day delivery must be ordered before ' + opt.cutoff + '. Use the Elie & Sons van.');
     if (c.funeral_at && at > c.funeral_at) throw new AppError(400, 'AFTER_FUNERAL', 'The delivery is after the funeral (' + localIso(c.funeral_at).replace('T', ' ') + ').');
     const id = 'FO-' + D.nextNo('flowerorder', '', 5); let total = 0; const out = [];
     D.insert('flower_orders', { id, case_id: caseId, status: 'Ordered', deliver_to: to, deliver_at: at, card: b.card ? String(b.card).slice(0, 500) : null, note: b.note ? String(b.note).slice(0, 500) : null, total: 0, ordered_by: ctx.user.username, ordered_at: ctx.now, ordered_for: b.ordered_for ? String(b.ordered_for).slice(0, 120) : null });
@@ -78,8 +88,8 @@ function placeOrder(ctx, caseId, b) {
       D.insert('flower_order_lines', { id: rid('FL'), order_id: id, product_id: p.id, name: p.name, qty, unit_price: p.price, ribbon: l.ribbon ? String(l.ribbon).slice(0, 120) : null, reserved: p.stock != null ? 1 : 0 });
       total += qty * p.price; out.push(qty + ' × ' + p.name);
     }
-    D.update('flower_orders', id, { total: Math.round(total * 100) / 100 });
-    D.audit(ctx, 'Flower order', id, 'Ordered', null, { case: caseId, items: out, total, deliver_to: to, deliver_at: at });
+    total += opt.fee; D.update('flower_orders', id, { total: Math.round(total * 100) / 100, delivery: opt.key, delivery_fee: opt.fee });
+    D.audit(ctx, 'Flower order', id, 'Ordered', null, { case: caseId, items: out, total, delivery: opt.key, deliver_to: to, deliver_at: at });
     N.notify({ role: 'Florist', title: 'Flower order ' + id + ' — ' + caseId, body: out.join(', ') + ' · deliver ' + localIso(at).replace('T', ' ') + ' at ' + ((D.one('SELECT name FROM locations WHERE id=?', to) || {}).name || to), prio: at - ctx.now < 6 * HR ? 'High' : 'Normal', link: 'case:' + caseId, dedupe: 'fo:' + id });
     sse.change('case', caseId); return { id, total: Math.round(total * 100) / 100 };
   });
@@ -107,26 +117,29 @@ function orders(ctx, q) {
   q = q || {}; const rows = D.all("SELECT o.*, c.branch_id, c.entity_id FROM flower_orders o JOIN cases c ON c.id=o.case_id WHERE (?='' AND o.status NOT IN ('Delivered','Cancelled')) OR (?<>'' AND o.status=?) OR (?='all') ORDER BY o.deliver_at", q.status || '', q.status || '', q.status || '', q.status || '').filter(o => ctx.inScope(o.branch_id, o.entity_id));
   return rows.map(orderOut);
 }
-module.exports = { KINDS, SHAPES, FLOWER_TYPES, STATUSES, catalogue, saveProduct, adjustStock, placeOrder, setStatus, caseOrders, orders, visualFrom };
-/** Sample catalogue for demonstration databases (never used in production). */
+module.exports = { deliveryOptions, KINDS, SHAPES, FLOWER_TYPES, STATUSES, catalogue, saveProduct, adjustStock, placeOrder, setStatus, caseOrders, orders, visualFrom };
+/** Test catalogue (testing phase): DodoMarket's public funeral range — names, prices and types with a link to each item on
+   their site; no photos or descriptions copied. Pictures are the built 3D views until Elie & Sons uploads its own photos.
+   Two Elie & Sons stock items are kept so stock control can be tested. Never used in production. */
 function demoCatalogue(now) {
   if (D.one('SELECT id FROM flower_products LIMIT 1')) return 0;
-  const W = '#ffffff', CREAM = '#f6efd9', RED = '#b3122e', PINK = '#f2a7bd', LILAC = '#b9a3d9', YEL = '#f4c430';
+  const W = '#ffffff', CREAM = '#f6efd9', GREEN_W = '#eef3e6', RED = '#b3122e', DM = 'DodoMarket', U = p => 'https://dodomarket.mu/products/' + p, MTO = 4;
   const items = [
-    ['Casket spray — white roses & lilies', 'Casket spray', 'Long arrangement laid on the coffin: white roses, oriental lilies and eucalyptus.', 9500, 3, 0, { flowers: [{ type: 'rose', color: W, share: 3 }, { type: 'lily', color: CREAM, share: 2 }], ribbon: '#d9d9d9' }],
-    ['Classic wreath — white chrysanthemums, red roses', 'Wreath', 'Round wreath of white chrysanthemums with a cluster of red roses.', 6500, 5, 0, { flowers: [{ type: 'chrysanthemum', color: W, share: 4 }, { type: 'rose', color: RED, share: 1 }], ribbon: '#7a0c1e' }],
-    ['Standing heart — red roses', 'Heart', 'Heart of red roses on an easel.', 8000, 2, 0, { flowers: [{ type: 'rose', color: RED, share: 1 }], stand: true }],
-    ['Standing spray — lilies & gladioli', 'Standing spray', 'Tall spray of white lilies and gladioli on an easel.', 7200, 3, 0, { flowers: [{ type: 'lily', color: W, share: 2 }, { type: 'gladiolus', color: W, share: 1 }], stand: true }],
-    ['Sympathy bouquet — white lilies', 'Bouquet', 'Hand-tied bouquet of white oriental lilies.', 2800, 10, 0, { flowers: [{ type: 'lily', color: W, share: 1 }], ribbon: '#c9c9c9' }],
-    ['Pastel bouquet — pink carnations & roses', 'Bouquet', 'Soft pink carnations and roses.', 2400, 8, 0, { flowers: [{ type: 'carnation', color: PINK, share: 2 }, { type: 'rose', color: '#f7cad6', share: 1 }], ribbon: '#e88aa8' }],
-    ['Cross tribute — white carnations', 'Cross', 'Cross of white carnations with a spray of roses.', 7800, 1, 0, { flowers: [{ type: 'carnation', color: W, share: 4 }, { type: 'rose', color: CREAM, share: 1 }], stand: true }],
-    ['Anthurium arrangement — red', 'Arrangement', 'Mauritian red anthuriums in a low arrangement.', 3200, 6, 0, { flowers: [{ type: 'anthurium', color: RED, share: 1 }] }],
-    ['Orchid tribute — white orchids', 'Arrangement', 'White phalaenopsis orchids, made to order.', 4500, null, 24, { flowers: [{ type: 'orchid', color: W, share: 1 }] }],
-    ['Gerbera bouquet — sunshine', 'Bouquet', 'Bright gerberas for a celebration of life.', 2200, 6, 0, { flowers: [{ type: 'gerbera', color: YEL, share: 2 }, { type: 'gerbera', color: '#f28c28', share: 1 }], ribbon: YEL }],
-    ['Lilac & white wreath', 'Standing wreath', 'Wreath of lilac and white chrysanthemums on an easel.', 6900, 2, 0, { flowers: [{ type: 'chrysanthemum', color: LILAC, share: 2 }, { type: 'chrysanthemum', color: W, share: 2 }], stand: true }],
-    ['Single long-stem rose', 'Single stems', 'One long-stem rose (white or red), for family members.', 150, 100, 0, { flowers: [{ type: 'rose', color: W, share: 1 }] }]
+    ['Wreath crown — white', 'Wreath', 'White funeral wreath; ribbon text of your choice.', 3500, null, MTO, { flowers: [{ type: 'chrysanthemum', color: W, share: 3 }, { type: 'rose', color: CREAM, share: 1 }], ribbon: '#d9d9d9' }, DM, U('sympathy-funeral-flower-bouquet-wreath-crown')],
+    ['Remembrance — spray', 'Standing spray', 'Large white funeral spray.', 4750, null, MTO, { flowers: [{ type: 'lily', color: W, share: 2 }, { type: 'gladiolus', color: W, share: 1 }], stand: true }, DM, U('sympathy-funeral-flowers-spray-remembrance')],
+    ['Purity — spray', 'Standing spray', 'White funeral spray (sold out at the supplier when checked).', 3340, null, MTO, { flowers: [{ type: 'rose', color: W, share: 2 }, { type: 'lily', color: CREAM, share: 1 }], stand: true }, DM, U('sympathy-funeral-flowers-spray-purity'), 0],
+    ['White spray arrangement (racquet shape)', 'Standing spray', 'White spray in a racquet shape.', 3199, null, MTO, { flowers: [{ type: 'chrysanthemum', color: W, share: 2 }, { type: 'carnation', color: W, share: 1 }], stand: true }, DM, U('funeral-flowers-white-spray-arrangement')],
+    ['White cross', 'Cross', 'Cross of white flowers.', 3125, null, MTO, { flowers: [{ type: 'carnation', color: W, share: 3 }, { type: 'rose', color: W, share: 1 }], stand: true }, DM, U('sympathy-funeral-flower-bouquet-white-cross')],
+    ['Bliss — bouquet', 'Bouquet', 'Sympathy bouquet.', 3070, null, MTO, { flowers: [{ type: 'rose', color: W, share: 1 }, { type: 'lily', color: W, share: 1 }], ribbon: '#c9c9c9' }, DM, U('sympathy-funeral-flower-bouquet-bliss')],
+    ['Moonlight — bouquet', 'Bouquet', 'Bouquet in white tones.', 2625, null, MTO, { flowers: [{ type: 'rose', color: W, share: 2 }, { type: 'chrysanthemum', color: GREEN_W, share: 1 }], ribbon: '#d9d9d9' }, DM, U('funeral-flowers-bouquet-moonlight')],
+    ['Sweet Embrace — bouquet', 'Bouquet', 'Condolence bouquet.', 1500, null, MTO, { flowers: [{ type: 'carnation', color: '#f3d1dc', share: 1 }, { type: 'rose', color: W, share: 1 }], ribbon: '#e8b4c4' }, DM, U('funeral-flowers-bouquet-sweet-embrace')],
+    ['Twilight — arrangement', 'Arrangement', 'Small sympathy arrangement.', 1499, null, MTO, { flowers: [{ type: 'lily', color: W, share: 1 }, { type: 'carnation', color: LILAC_(), share: 1 }] }, DM, U('funeral-flowers-bouquet-twilight')],
+    ['Peace — arrangement', 'Arrangement', 'Small white arrangement.', 1370, null, MTO, { flowers: [{ type: 'chrysanthemum', color: W, share: 1 }, { type: 'rose', color: W, share: 1 }] }, DM, U('funeral-flowers-peace')],
+    ['Red anthurium arrangement', 'Arrangement', 'Mauritian red anthuriums (Elie & Sons stock, for testing stock control).', 3200, 6, 0, { flowers: [{ type: 'anthurium', color: RED, share: 1 }] }, 'Elie & Sons', null],
+    ['Single long-stem rose', 'Single stems', 'One long-stem white rose for family members (Elie & Sons stock).', 150, 100, 0, { flowers: [{ type: 'rose', color: W, share: 1 }] }, 'Elie & Sons', null]
   ];
-  items.forEach((it, i) => D.insert('flower_products', { id: 'FLW-' + String(i + 1).padStart(3, '0'), name: it[0], kind: it[1], description: it[2], price: it[3], stock: it[4], lead_hours: it[5], visual: JSON.stringify(visualFrom(it[6], it[1])), active: 1, created_at: now || Date.now() }));
+  function LILAC_() { return '#c9b8e3'; }
+  items.forEach((it, i) => D.insert('flower_products', { id: 'FLW-' + String(i + 1).padStart(3, '0'), name: it[0], kind: it[1], description: it[2], price: it[3], stock: it[4], lead_hours: it[5], visual: JSON.stringify(visualFrom(it[6], it[1])), active: it[9] === 0 ? 0 : 1, created_at: now || Date.now(), supplier: it[7], supplier_url: it[8], test_data: it[7] === DM ? 1 : 0 }));
   return items.length;
 }
 module.exports.demoCatalogue = demoCatalogue;

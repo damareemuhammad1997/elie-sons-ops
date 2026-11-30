@@ -382,15 +382,16 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
   /* ---- flower shop ---- */
   await test('V73-31', 'Flower shop: available items only, stock reserved and returned, made-to-order lead time, florist prepares and delivers, 3D model files', async () => {
     const sales = await E('sales'), florist = await E('florist'), fleet = await E('fleet'), log = [], code = p => p.then(() => 'ok', e => e.code);
-    const cat = await sales('GET', '/api/flowers/catalogue'), wreath = cat.items.find(p => p.kind === 'Wreath'), orchid = cat.items.find(p => p.made_to_order), heart = cat.items.find(p => p.kind === 'Heart');
-    log.push('catalogue ' + cat.items.length + ' with visuals ' + cat.items.every(p => p.visual && p.visual.shape));
+    const cat = await sales('GET', '/api/flowers/catalogue'), wreath = cat.items.find(p => p.kind === 'Arrangement' && !p.made_to_order), orchid = cat.items.find(p => p.made_to_order && p.supplier === 'DodoMarket'), heart = wreath;
+    log.push('catalogue ' + cat.items.length + ' with visuals ' + cat.items.every(p => p.visual && p.visual.shape) + ' test items linked ' + cat.items.filter(p => p.test_data).every(p => /^https:\/\/dodomarket\.mu\//.test(p.supplier_url)));
     const cid = (await disp('GET', '/api/runs/' + E1)).mission.case_id, cs = DB().one('SELECT * FROM cases WHERE id=?', cid), at = iso(cs.funeral_at - 2 * 3600e3);
     log.push('fleet manager orders ' + await code(fleet('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: wreath.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: at })));
     log.push('too many ' + await code(sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: heart.id, qty: heart.stock + 1 }], deliver_to: 'CH-SL', deliver_at: at })));
     log.push('after funeral ' + await code(sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: wreath.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: iso(cs.funeral_at + 3600e3) })));
     log.push('orchid in 2 h ' + await code(sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: orchid.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: iso(Date.now() + 2 * 3600e3) })));
-    const o = await sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: wreath.id, qty: 2, ribbon: 'With love, the family' }, { product_id: orchid.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: at, card: 'Rest in peace' });
-    const stockAfter = DB().one('SELECT stock FROM flower_products WHERE id=?', wreath.id).stock; log.push('ordered ' + (o.total === 2 * wreath.price + orchid.price) + ' stock ' + (wreath.stock - stockAfter), 'florist told ' + (notes('Flower order ' + o.id).length > 0));
+    const sched = await code(sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: wreath.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: at, delivery: 'same_day' })); log.push('same day for another day ' + sched);
+    const o = await sales('POST', '/api/cases/' + cid + '/flowers', { lines: [{ product_id: wreath.id, qty: 2, ribbon: 'With love, the family' }, { product_id: orchid.id, qty: 1 }], deliver_to: 'CH-SL', deliver_at: at, card: 'Rest in peace', delivery: 'scheduled' });
+    const stockAfter = DB().one('SELECT stock FROM flower_products WHERE id=?', wreath.id).stock; log.push('ordered ' + (o.total === 2 * wreath.price + orchid.price + 270) + ' stock ' + (wreath.stock - stockAfter), 'florist told ' + (notes('Flower order ' + o.id).length > 0));
     log.push('sales marks ready ' + await code(sales('POST', '/api/flowers/orders/' + o.id + '/status', { status: 'Ready' })));
     for (const st of ['Preparing', 'Ready', 'Delivered']) await florist('POST', '/api/flowers/orders/' + o.id + '/status', { status: st, received_by: 'Church warden' });
     log.push('delivered ' + DB().one('SELECT status, received_by FROM flower_orders WHERE id=?', o.id).received_by);
@@ -402,7 +403,7 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     const fake = await code(florist('POST', '/api/files', { mime: 'model/gltf-binary', name: 'x.glb', data: Buffer.from('not a model').toString('base64') }));
     await florist('PATCH', '/api/flowers/products/' + wreath.id, { model_file_id: f.id }); const seen = await code(sales('GET', '/api/files/' + f.id));
     log.push('glb ok, fake ' + fake + ', sales can open model ' + seen, 'sales edits catalogue ' + await code(sales('PATCH', '/api/flowers/products/' + wreath.id, { price: 1 })));
-    const want = 'catalogue 12 with visuals true|fleet manager orders FORBIDDEN|too many OUT_OF_STOCK|after funeral AFTER_FUNERAL|orchid in 2 h LEAD_TIME|ordered true stock 2|florist told true|sales marks ready FORBIDDEN|delivered Church warden|cancel returns stock true|glb ok, fake FILE_CONTENT, sales can open model ok|sales edits catalogue FORBIDDEN';
+    const want = 'catalogue 11 with visuals true test items linked true|fleet manager orders FORBIDDEN|too many OUT_OF_STOCK|after funeral AFTER_FUNERAL|orchid in 2 h LEAD_TIME|same day for another day DELIVERY|ordered true stock 2|florist told true|sales marks ready FORBIDDEN|delivered Church warden|cancel returns stock true|glb ok, fake FILE_CONTENT, sales can open model ok|sales edits catalogue FORBIDDEN';
     return { pass: log.join('|') === want, actual: log.join('; ') };
   });
 

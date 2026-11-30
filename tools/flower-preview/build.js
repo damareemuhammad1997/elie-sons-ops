@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const ROOT = path.join(__dirname, '..', '..'), out = process.argv[2] || path.join(ROOT, 'flower-shop-preview.html');
 const D = require(path.join(ROOT, 'server', 'db')); D.open(fs.mkdtempSync(path.join(os.tmpdir(), 'flprev-')));
 const FL = require(path.join(ROOT, 'server', 'engine', 'flowers')); FL.demoCatalogue(Date.now());
-const items = FL.catalogue({ all: true }).map(p => ({ id: p.id, name: p.name, kind: p.kind, description: p.description, price: p.price, stock: p.stock, lead_hours: p.lead_hours, active: !!p.active, visual: p.visual }));
+const items = FL.catalogue({ all: true }).map(p => ({ id: p.id, name: p.name, kind: p.kind, description: p.description, price: p.price, stock: p.stock, lead_hours: p.lead_hours, active: !!p.active, visual: p.visual, supplier: p.supplier, supplier_url: p.supplier_url, test_data: !!p.test_data }));
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/<\/script/gi, '<\\/script');
 const css = fs.readFileSync(path.join(ROOT, 'public', 'erp', 'app.css'), 'utf8');
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -27,7 +27,7 @@ body{background:#fff}.wrap{max-width:1240px;margin:0 auto;padding:16px}.top2{dis
 <script>${read('public/shared/vendor/three/OrbitControls.js')}</script>
 <script>${read('public/shared/vendor/three/GLTFLoader.js')}</script>
 <script>${read('public/shared/flowers3d.js')}</script>
-<script>window.__FLOWER_CATALOGUE__=${JSON.stringify(items).replace(/</g, '\\u003c')};window.__FLOWER_META__=${JSON.stringify({ kinds: FL.KINDS, shapes: FL.SHAPES, flowerTypes: FL.FLOWER_TYPES })};</script>
+<script>window.__FLOWER_CATALOGUE__=${JSON.stringify(items).replace(/</g, '\\u003c')};window.__FLOWER_META__=${JSON.stringify({ kinds: FL.KINDS, shapes: FL.SHAPES, flowerTypes: FL.FLOWER_TYPES, delivery: FL.deliveryOptions() })};</script>
 <script>${read('tools/flower-preview/app.js')}</script>
 </body></html>`;
 fs.writeFileSync(out, html); console.log('Wrote ' + out + ' (' + Math.round(html.length / 1024) + ' KB, ' + items.length + ' items)');
