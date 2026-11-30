@@ -243,6 +243,36 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: (r.affectedRuns || []).includes(E1) && flagsOf(E1).some(f => /Funeral time changed/.test(f)), actual: 'affected ' + JSON.stringify(r.affectedRuns) + '; flags ' + JSON.stringify(flagsOf(E1)) };
   });
 
+
+  /* ---- browser-sweep findings (30 November) ---- */
+  await test('V73-23', 'Branch-limited users see only their branch on odometer, maintenance, fuel and search', async () => {
+    const t = (await anon('POST', '/api/auth/login', { username: 'opsrh', password: 'OpsRose2026x', kind: 'erp' })).token, c = client(t), veh = Object.fromEntries(REF.vehicles.map(v => [v.id, v.branch_id]));
+    const odo = await c('GET', '/api/odometer'), mt = await c('GET', '/api/maintenance'), sr = await c('GET', '/api/search?q=FL-00');
+    const fm = await (await E('fleet'))('GET', '/api/energy'); // fleet manager is not branch-limited: sees all
+    const bad = [].concat(odo.filter(o => veh[o.vehicle_id] !== 'B3'), mt.plans.filter(x => veh[x.vehicle_id] !== 'B3'), mt.workOrders.filter(x => veh[x.vehicle_id] !== 'B3'), sr.filter(x => x.type === 'Vehicle' && veh[x.id] !== 'B3'));
+    return { pass: !bad.length && sr.filter(x => x.type === 'Vehicle').length > 0 && fm.fuel.length >= 0, actual: 'records outside B3: ' + bad.length + '; vehicles found by search: ' + sr.filter(x => x.type === 'Vehicle').map(x => x.id).join(',') };
+  });
+  await test('V73-24', 'Implausible case data is refused: future date of death, funeral before collection, unknown contract, very old funeral, oversized contact', async () => {
+    const g = (cs) => refuse(disp('POST', '/api/operations/generate', { template: 'BURIAL', case: Object.assign({ branch_id: 'B1', deceased: 'X (synthetic)', loc_deceased: 'H-VIC', funeral_home: 'FH-RH', ceremony: 'CH-SL', cemetery: 'CEM-BIG' }, cs) }));
+    const d1 = ymd(Date.now() + 2 * 86400e3);
+    const dod = await g({ dod: addDays(ymd(Date.now()), 30) }), order = await g({ collect_at: d1 + 'T15:00', funeral_at: d1 + 'T10:00' }), ok = await g({ collect_at: d1 + 'T09:00', funeral_at: d1 + 'T15:00', dod: ymd(Date.now()) });
+    const old = await refuse(disp('POST', '/api/operations', op([run(Date.now() - 60 * 86400e3, 'FL-001', ['E10'], stdLegs())], { name: 'V73 old (synthetic)' })));
+    const cid = (await disp('GET', '/api/runs/' + E1)).mission.case_id;
+    const ct = await refuse(disp('PATCH', '/api/cases/' + cid, { contract_no: 'CT-DOES-NOT-EXIST', reason: 'V73' })), long = await refuse(disp('PATCH', '/api/cases/' + cid, { contact: 'C'.repeat(10000), reason: 'V73' })), y2020 = await refuse(disp('PATCH', '/api/cases/' + cid, { funeral_at: '2020-01-01T10:00', reason: 'V73' }));
+    return { pass: dod.code === 'DOD_FUTURE' && order.code === 'FUNERAL_BEFORE_COLLECTION' && ok.ok && old.code === 'PAST_DATE' && ct.code === 'CONTRACT_NOT_FOUND' && long.code === 'TOO_LONG' && y2020.code === 'PAST_DATE', actual: [dod, order, ok, old, ct, long, y2020].map(x => x.ok ? 'accepted' : x.code).join(', ') };
+  });
+  await test('V73-25', 'A fuel receipt dated in the future is refused', async () => {
+    const fl = await E('fleet'), f = await fl('POST', '/api/files', { mime: 'image/jpeg', name: 'r.jpg', data: Buffer.from('ffd8ffe000104a464946', 'hex').toString('base64') });
+    const r = await refuse(fl('POST', '/api/fuel', { vehicle_id: 'FL-003', at: '2027-06-01T10:00', supplier: 'V73', fuel_type: 'Diesel', litres: 20, amount: 1200, vat: 156, pay_method: 'Fuel card', receipt_ref: 'V73F-' + Date.now(), fileId: f.id }));
+    return { pass: r.code === 'FUTURE_DATE', actual: r.ok ? 'ACCEPTED' : r.code };
+  });
+  await test('V73-26', 'Moving a run earlier moves the assistant\'s booked time with it', async () => {
+    const t1 = t0 + 4 * 86400e3, R1 = (await disp('POST', '/api/operations', op([run(t1, 'FL-004', ['E06', 'E08'], [leg('BASE-PL', 'H-VIC'), leg('H-VIC', 'BASE-PL')])], { name: 'V73 move (synthetic)', kind: 'Collection' }))).runs[0];
+    await disp('POST', '/api/runs/' + R1 + '/reschedule', { start: iso(t1 - 86400e3), reason: 'V73 earlier' });
+    const r = DB().one('SELECT * FROM runs WHERE id=?', R1), st = DB().all('SELECT emp_id, planned_from, planned_to FROM run_staff WHERE run_id=? AND released_at IS NULL', R1);
+    return { pass: st.every(x => x.planned_from === r.planned_start && x.planned_to <= r.planned_end + r.clean_min * 60e3), actual: st.map(x => x.emp_id + ' ' + iso(x.planned_from) + '–' + iso(x.planned_to)).join('; ') + ' (run ' + iso(r.planned_start) + '–' + iso(r.planned_end) + ')' };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

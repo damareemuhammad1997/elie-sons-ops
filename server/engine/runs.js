@@ -146,7 +146,7 @@ function custody(ctx, runId, empId, seq, kind, data, at) {
     verified = 1;
   } else {
     const w = str(data.witnessEmpId, 'Witness employee'); if (w === empId) throw new AppError(400, 'WITNESS', 'The witness must be another employee.');
-    if (!D.one('SELECT id FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL', runId, w)) throw new AppError(400, 'WITNESS', 'The witness must be a member of the run team.');
+    if (!D.one('SELECT id FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL AND left_at IS NULL AND (joined_at IS NOT NULL OR role=?)', runId, w, 'Driver')) throw new AppError(400, 'WITNESS', 'The witness must be a member of the run team who has joined the run and is present.');
     str(data.exception, 'Reason the identification code could not be scanned'); verified = 1;
   }
   if (D.one('SELECT id FROM handovers WHERE run_id=? AND leg_id=? AND kind=?', runId, l.id, kind)) return { ok: true, already: true };
@@ -172,6 +172,7 @@ function complete(ctx, runId, empId, data, at) {
   if (miss.length) throw new AppError(409, 'CUSTODY_INCOMPLETE', 'Collection/handover verification missing at: ' + miss.map(l => D.one('SELECT name FROM locations WHERE id=?', l.to_loc).name).join(', ') + '.');
   if (!r.odo_end_id) throw new AppError(409, 'NO_END_ODOMETER', 'Enter the physical ending odometer reading.');
   inspection(ctx, { vehicleId: r.vehicle_id, runId, empId, kind: 'Post-trip', items: data && data.items, remarks: data && data.remarks, at });
+  D.run("UPDATE legs SET status='Completed' WHERE run_id=? AND actual_arr IS NOT NULL", runId);
   const end = legs[legs.length - 1].actual_arr, now = at || ctx.now, flags = D.J(r.flags, []);
   const d = F.runDistance(Object.assign({}, r, { odo_end_id: r.odo_end_id })), mins = (end - r.actual_start) / MIN, est = legs.reduce((s, l) => s + l.min_est, 0);
   if (mins > 0 && d.km / (mins / 60) > 90) flags.push('Implausible timing: ' + d.km + ' km in ' + Math.round(mins) + ' min (' + Math.round(d.km / (mins / 60)) + ' km/h average)');

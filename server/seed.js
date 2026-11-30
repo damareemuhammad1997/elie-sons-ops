@@ -239,8 +239,8 @@ function seed(o) {
   if (env === 'production') { PW = process.env.INITIAL_ADMIN_PASSWORD || ('Es' + require('crypto').randomBytes(9).toString('base64url') + '7'); if (!process.env.INITIAL_ADMIN_PASSWORD) console.log('[setup] Initial administrator password (shown once, change it at first sign-in): admin / ' + PW); }
   D.tx(() => master(env));
   PW = DEMO_PW;
-  if (env !== 'production') { const now = Date.now(); history(now); operationsNow(now); }
-  else { D.run("UPDATE users SET active=0 WHERE username<>'admin'"); }
+  const MG = require('./engine/manage'); MG.seeding = true;
+  try { if (env !== 'production') { const now = Date.now(); history(now); operationsNow(now); } else { D.run("UPDATE users SET active=0 WHERE username<>'admin'"); } } finally { MG.seeding = false; }
   D.run("INSERT INTO meta(k,v) VALUES('seeded',?)", new Date().toISOString());
   D.audit(null, 'System', 'seed', 'Reference data initialised (' + env + ')');
 }

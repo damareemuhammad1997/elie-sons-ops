@@ -6,7 +6,7 @@ const O = require('./ops');
 const F = require('./fleet');
 const C = require('./costing');
 const R = require('./runs');
-const { ymd, at, hm, MIN, HR, DAY, AppError, rid, str, num, parseTime, round2, localIso } = require('../util');
+const { ymd, at, hm, MIN, HR, DAY, AppError, rid, str, num, parseTime, parseDate, round2, localIso } = require('../util');
 const N = require('../services/notify');
 const sse = require('../services/sse');
 
@@ -19,11 +19,30 @@ function nearestBase(locId, branchId) {
   const l = D.one('SELECT * FROM locations WHERE id=?', locId); const bases = D.all("SELECT * FROM locations WHERE type='Branch'");
   if (!l) return bases[0].id; return bases.map(x => [x.id, require('../util').hav(x, l)]).sort((a, b) => a[1] - b[1])[0][0];
 }
+/* Plausibility checks for case data (wizard, operations and case amendments). */
+const PAST_TOLERANCE = 14 * DAY; // operations may be recorded after the event (same 14-day window as offline phone records), not later
+function checkCase(cs, now, o) {
+  if (module.exports.seeding) return; // sample data generator writes historical cases on purpose
+  o = o || {}; const today = ymd(now);
+  if (cs.dod) { const d = parseDate(cs.dod, 'date of death'); if (d > today) throw new AppError(400, 'DOD_FUTURE', 'The date of death cannot be in the future.'); }
+  const fa = cs.funeral_at ? parseTime(cs.funeral_at, 'funeral date and time') : null;
+  if (fa != null) {
+    if (!o.amend && fa < now - PAST_TOLERANCE) throw new AppError(400, 'PAST_DATE', 'The funeral date and time is more than 14 days in the past.');
+    if (cs.dod && fa < at(parseDate(cs.dod, 'date of death'))) throw new AppError(400, 'FUNERAL_BEFORE_DEATH', 'The funeral cannot be before the date of death.');
+    if (o.amend && o.registered && fa < o.registered - 30 * DAY) throw new AppError(400, 'PAST_DATE', 'The funeral date is more than 30 days before the case was registered.');
+  }
+  const ca = cs.collect_at ? parseTime(cs.collect_at, 'collection time') : null;
+  if (ca != null && ca < now - PAST_TOLERANCE) throw new AppError(400, 'PAST_DATE', 'The collection time is more than 14 days in the past.');
+  if (ca != null && fa != null && fa < ca) throw new AppError(400, 'FUNERAL_BEFORE_COLLECTION', 'The funeral is planned before the collection.');
+  if (cs.contract_no && !D.one('SELECT no FROM contracts WHERE no=?', String(cs.contract_no))) throw new AppError(400, 'CONTRACT_NOT_FOUND', 'Contract ' + cs.contract_no + ' was not found in the contract system.');
+  [['deceased', 200], ['contact', 500], ['instructions', 2000]].forEach(([k, n]) => { if (cs[k] != null && String(cs[k]).length > n) throw new AppError(400, 'TOO_LONG', k[0].toUpperCase() + k.slice(1) + ' is too long (maximum ' + n + ' characters).'); });
+}
 /** Build the proposed operation (missions → runs → legs) from a template and the case details. */
 function generate(templateId, cs, opts) {
   opts = opts || {}; const t = D.one('SELECT * FROM templates WHERE id=? AND active=1', templateId); if (!t) throw new AppError(400, 'TEMPLATE', 'Unknown template');
   const def = JSON.parse(t.definition), base = nearestBase(cs.loc_deceased || cs.funeral_home, cs.branch_id);
   const P = { $base: base, $deceased: cs.loc_deceased, $funeralHome: cs.funeral_home, $ceremony: cs.ceremony, $cemetery: cs.cemetery };
+  checkCase(cs, opts.now || Date.now());
   const now = opts.now || Date.now(), collectAt = cs.collect_at ? parseTime(cs.collect_at, 'collection time') : Math.ceil((now + 45 * MIN) / (15 * MIN)) * 15 * MIN;
   const funeralAt = cs.funeral_at ? parseTime(cs.funeral_at, 'funeral date and time') : null;
   const missions = [];
@@ -48,6 +67,7 @@ function insertOperation(ctx, p) {
   ctx.scope(branch.id, branch.entity_id, 'this branch');
   let caseId = cs.id || null;
   if (!caseId) {
+    checkCase(cs, now);
     const deceased = str(cs.deceased, 'Name of deceased', { max: 200 });
     caseId = D.nextNo('case:' + ymd(now).slice(0, 4), 'FC-' + ymd(now).slice(0, 4) + '-', 4);
     const internal = 'DID-' + require('crypto').randomBytes(4).toString('hex').toUpperCase();
@@ -64,6 +84,7 @@ function insertOperation(ctx, p) {
     runs.forEach((rd, i) => {
       const id = mid + '-R' + (i + 1);
       const start = parseTime(rd.planned_start, 'planned start of run ' + (i + 1));
+      if (!module.exports.seeding && start < now - PAST_TOLERANCE) throw new AppError(400, 'PAST_DATE', 'Run ' + (i + 1) + ' starts more than 14 days in the past (' + localIso(start).replace('T', ' ') + ').');
       if (!rd.legs || !rd.legs.length) throw new AppError(400, 'NO_ROUTE', 'Run ' + (i + 1) + ' of ' + md.name + ' has no route.');
       D.insert('runs', { id, mission_id: mid, seq: i + 1, role: rd.role || null, vehicle_id: rd.vehicle_id || null, status: 'Planned', planned_start: start, planned_end: start + HR, prep_min: num(rd.prep_min == null ? 15 : rd.prep_min, 'preparation', { min: 0, max: 240 }), clean_min: num(rd.clean_min == null ? 20 : rd.clean_min, 'cleaning', { min: 0, max: 240 }),
         required_staff: num(rd.required_staff || 1, 'required staff', { min: 1, max: 30 }), passengers: num(rd.passengers || 0, 'passengers', { min: 0, max: 60 }), required_categories: JSON.stringify(rd.required_categories || []), needs_collection: rd.legs.some(l => l.needs_collection) ? 1 : 0, needs_handover: rd.legs.some(l => l.needs_handover) ? 1 : 0, flags: '[]' });
@@ -182,8 +203,9 @@ function reschedule(ctx, runId, newStart, opts) {
     const r = R.getRun(runId); guardPlanning(r); const ms = parseTime(newStart, 'new start');
     const m = D.one('SELECT * FROM missions WHERE id=?', r.mission_id), c = m.case_id && D.one('SELECT * FROM cases WHERE id=?', m.case_id);
     if (m.kind === 'Funeral' && c && c.funeral_at && !opts.reason) throw new AppError(400, 'REASON_REQUIRED', 'This run is part of a confirmed funeral timing. Enter the reason for the change.');
+    if (ms < ctx.now - PAST_TOLERANCE) throw new AppError(400, 'PAST_DATE', 'The new start time is more than 14 days in the past.');
     const before = { start: r.planned_start, vehicle: r.vehicle_id };
-    D.update('runs', runId, { planned_start: ms }); O.recalcLegs(runId);
+    D.update('runs', runId, { planned_start: ms }); O.recalcLegs(runId, r.planned_start);
     if (opts.vehicleId && opts.vehicleId !== r.vehicle_id) D.update('runs', runId, { vehicle_id: opts.vehicleId });
     if (opts.fromEmp && opts.toEmp) { const s = D.one('SELECT * FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL', runId, opts.fromEmp); if (!s) throw new AppError(404, 'NOT_FOUND', 'Employee not on this run'); D.update('run_staff', s.id, { emp_id: opts.toEmp, ack_at: null }); }
     O.syncBookings(runId);
@@ -281,4 +303,4 @@ function closeMission(ctx, missionId, note) {
     if (m.case_id) O.caseStatus(m.case_id, ctx); sse.change('mission', missionId); return { ok: true };
   });
 }
-module.exports = { generate, preview, commit, insertOperation, alternatives, assignVehicle, assignStaff, removeStaff, reschedule, replaceRun, replaceEmployee, approveRun, closeMission, runSummary, nearestBase, reAck };
+module.exports = { checkCase, generate, preview, commit, insertOperation, alternatives, assignVehicle, assignStaff, removeStaff, reschedule, replaceRun, replaceEmployee, approveRun, closeMission, runSummary, nearestBase, reAck };

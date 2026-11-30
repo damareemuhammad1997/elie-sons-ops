@@ -11,9 +11,22 @@ function recordDelivery(id, entry) {
   const n = D.one('SELECT delivery FROM notifications WHERE id=?', id); if (!n) return;
   const list = D.J(n.delivery, []); list.push(Object.assign({ at: Date.now() }, entry)); D.run('UPDATE notifications SET delivery=? WHERE id=?', JSON.stringify(list), id);
 }
+/** Branch and entity of the record a notification links to (run:, case:, vehicle:, incident:), or null when it has none. */
+function branchOf(link) {
+  const m = /^(run|case|vehicle|incident|employee):(.+)$/.exec(String(link || '')); if (!m) return null;
+  const ent = b => b ? (D.one('SELECT entity_id FROM branches WHERE id=?', b) || {}).entity_id : null;
+  if (m[1] === 'run') { const x = D.one('SELECT m.branch_id b, m.entity_id e FROM runs r JOIN missions m ON m.id=r.mission_id WHERE r.id=?', m[2]); return x; }
+  if (m[1] === 'case') { const x = D.one('SELECT branch_id b, entity_id e FROM cases WHERE id=?', m[2]); return x; }
+  if (m[1] === 'vehicle') { const x = D.one('SELECT branch_id b FROM vehicles WHERE id=?', m[2]); return x && { b: x.b, e: ent(x.b) }; }
+  if (m[1] === 'employee') { const x = D.one('SELECT branch_id b FROM employees WHERE id=?', m[2]); return x && { b: x.b, e: ent(x.b) }; }
+  if (m[1] === 'incident') { const x = D.one('SELECT vehicle_id, run_id FROM incidents WHERE id=?', m[2]); return x ? branchOf(x.run_id ? 'run:' + x.run_id : x.vehicle_id ? 'vehicle:' + x.vehicle_id : '') : null; }
+  return null;
+}
 /** userId for a person, or role to reach every active user holding that role. Payloads never contain deceased or family details. */
 function notify({ userId, role, title, body, prio, link, dedupe }) {
-  const targets = userId ? [userId] : D.all('SELECT id FROM users WHERE role=? AND active=1', role).map(u => u.id);
+  // role notifications reach only users whose branch/entity limits include the record the notification is about
+  const where = branchOf(link);
+  const targets = userId ? [userId] : D.all('SELECT id, branch_scope, entity_scope FROM users WHERE role=? AND active=1', role).filter(u => !where || ((u.branch_scope === '*' || !where.b || u.branch_scope.split(',').includes(where.b)) && (u.entity_scope === '*' || !where.e || u.entity_scope.split(',').includes(where.e)))).map(u => u.id);
   const ids = [];
   for (const uid of targets) {
     const key = dedupe ? dedupe + '|' + uid : null;
