@@ -133,7 +133,15 @@
       if (id) Object.assign(p, d); else S.items.push(Object.assign(p, d)); save(); closeModal(); toast('Saved.'); render(); };
   }
   function closeModal() { if (closePrev) closePrev(); closePrev = null; $('#modal').classList.remove('on'); $('#mBody').innerHTML = ''; }
-  function stockItem(id) { const p = item(id), n = prompt('Stock of "' + p.name + '" is ' + p.stock + '.\nQuantity received (+) or removed (−):'); if (n == null || n === '') return; const d = Math.trunc(+n); if (!d) return toast('Enter a whole number.', true); if (p.stock + d < 0) return toast('Stock cannot go below zero.', true); const why = prompt('Reason (e.g. delivery from grower, damaged):'); if (!why) return toast('A reason is required.', true); p.stock += d; save(); toast('Stock now ' + p.stock + '.'); render(); }
+  /* In-page dialog (browser pop-ups are blocked on the published page). fields: [{k, l, type, req}] */
+  function dialog(title, intro, fields, okLabel, onOk) {
+    $('#mTitle').textContent = title;
+    $('#mBody').innerHTML = `<form id="dlg" class="fg">${intro ? `<p class="w3" style="margin:0">${E(intro)}</p>` : ''}${fields.map(f => `<label class="f ${f.w || 'w3'}">${E(f.l)}${f.req ? ' *' : ''}<input name="${f.k}" type="${f.type || 'text'}" ${f.type === 'number' ? 'step="1"' : ''}></label>`).join('')}<p class="err w3" id="derr"></p><div class="bar w3"><button class="btn pri">${E(okLabel)}</button><button class="btn" type="button" data-close>Cancel</button></div></form>`;
+    $('#modal').classList.add('on'); const first = $('#dlg input'); if (first) first.focus();
+    $('#dlg').onsubmit = ev => { ev.preventDefault(); const v = {}; for (const f of fields) { v[f.k] = $('#dlg').elements[f.k].value.trim(); if (f.req && !v[f.k]) return ($('#derr').textContent = f.l + ' is required.'); }
+      try { onOk(v); closeModal(); } catch (e) { if (!(e instanceof Refused)) throw e; $('#derr').textContent = e.message; } };
+  }
+  function stockItem(id) { const p = item(id); dialog('Stock — ' + p.name, 'Stock now: ' + p.stock + '.', [{ k: 'n', l: 'Quantity received (+) or removed (−)', type: 'number', req: true, w: 'w2' }, { k: 'why', l: 'Reason (e.g. delivery from grower, damaged)', req: true }], 'Save', v => { const d = Math.trunc(+v.n); if (!d) throw new Refused('Enter a whole number other than 0.'); if (p.stock + d < 0) throw new Refused('Stock cannot go below zero.'); p.stock += d; save(); toast('Stock now ' + p.stock + '.'); render(); }); }
   document.addEventListener('click', e => {
     const t = e.target.closest('[data-tab],[data-v3d],[data-edit],[data-stock],[data-st],[data-close],[data-close3d],[data-turn],[data-back],#reset'); if (!t) return;
     if (t.dataset.turn != null) return show3d(cur3d, true); if (t.dataset.back) return show3d(cur3d, false);
@@ -141,10 +149,13 @@
     else if (t.dataset.v3d) { e.preventDefault(); const p = item(t.dataset.v3d); if (p) show3d(p); }
     else if (t.dataset.edit != null) editItem(t.dataset.edit);
     else if (t.dataset.stock) stockItem(t.dataset.stock);
-    else if (t.dataset.st) { const o = S.orders.find(x => x.id === t.dataset.o), to = t.dataset.st; let extra = null; if (to === 'Cancelled') { extra = prompt('Reason for cancelling (the stock is returned):'); if (!extra) return; } if (to === 'Delivered') extra = prompt('Received by (name at the venue):') || ''; try { setStatus(o, to, extra); toast('Order ' + o.id + ': ' + to.toLowerCase() + '.'); render(); } catch (err) { toast(err.message, true); } }
+    else if (t.dataset.st) { const o = S.orders.find(x => x.id === t.dataset.o), to = t.dataset.st, done = extra => { setStatus(o, to, extra); toast('Order ' + o.id + ': ' + to.toLowerCase() + '.'); render(); };
+      if (to === 'Cancelled') dialog('Cancel order ' + o.id, 'The reserved stock is returned.', [{ k: 'r', l: 'Reason for cancelling', req: true }], 'Cancel the order', v => done(v.r));
+      else if (to === 'Delivered') dialog('Delivered — ' + o.id, '', [{ k: 'r', l: 'Received by (name at the venue)' }], 'Mark delivered', v => done(v.r));
+      else { try { done(null); } catch (err) { toast(err.message, true); } } }
     else if (t.dataset.close != null) closeModal();
     else if (t.dataset.close3d != null) { if (close3d) close3d(); close3d = null; $('#v3d').hidden = true; }
-    else if (t.id === 'reset') { if (confirm('Reset the demo data (catalogue, stock and orders)?')) { S = fresh(); save(); caseId = S.cases[0].id; render(); toast('Demo data reset.'); } }
+    else if (t.id === 'reset') dialog('Reset the demo', 'This puts back the original catalogue and stock and deletes the orders made in this browser.', [], 'Reset', () => { S = fresh(); save(); caseId = S.cases[0].id; render(); toast('Demo data reset.'); });
   });
   render();
 })();

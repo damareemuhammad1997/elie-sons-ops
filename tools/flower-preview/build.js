@@ -31,4 +31,6 @@ body{background:#fff}.wrap{max-width:1240px;margin:0 auto;padding:16px}.top2{dis
 <script>window.__FLOWER_CATALOGUE__=${JSON.stringify(items).replace(/</g, '\\u003c')};window.__FLOWER_META__=${JSON.stringify({ kinds: FL.KINDS, shapes: FL.SHAPES, flowerTypes: FL.FLOWER_TYPES, delivery: FL.deliveryOptions() })};</script>
 <script>${read('tools/flower-preview/app.js')}</script>
 </body></html>`;
-fs.writeFileSync(out, html); console.log('Wrote ' + out + ' (' + Math.round(html.length / 1024) + ' KB, ' + items.length + ' items)');
+// --artifact: page content only (the publisher adds the document skeleton); one fixed light palette
+const final = process.argv.includes('--artifact') ? html.replace(/^<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport"[^>]*>\n/, '').replace('<title>Flower shop — module preview · Elie & Sons</title>', '<title>Flower Shop Preview</title>').replace('</head>\n<body>', '').replace('</body></html>', '').replace('<style>', '<style>:root{color-scheme:light}\n') : html;
+fs.writeFileSync(out, final); console.log('Wrote ' + out + ' (' + Math.round(final.length / 1024) + ' KB, ' + items.length + ' items)');
