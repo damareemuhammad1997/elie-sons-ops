@@ -23,6 +23,8 @@ const NAV = {
   reports: { t: 'Reports', pages: [['reports', 'Reports', 'reports.read']] },
   settings: { t: 'Settings', pages: [['users', 'Users & devices', 'users.admin'], ['payrules', 'Pay rules & holidays', 'settings.admin'], ['docs', 'Mandatory documents', 'settings.admin'], ['templates', 'Templates', 'settings.admin'], ['locations', 'Locations', 'settings.admin'], ['notiflog', 'Notification log', 'audit.read'], ['audit', 'Audit trail', 'audit.read'], ['system', 'System', 'settings.admin|audit.read|backup.admin']] }
 };
+/* Fleet Management and Resource Planning open the Fleet Planner module (/planner/). The ERP's own fleet pages stay reachable by address (#/fleet/…, #/planning/…) and from the Planner's sidebar, because dispatch and costing use those records. */
+const MODULE_LINK = { fleet: '/planner/#fleet', planning: '/planner/#bookings' };
 const groupPages = g => (NAV[g] ? NAV[g].pages : []).filter(p => can(p[2]));
 function go(h) { if (location.hash === h) render(); else location.hash = h; }
 function parseHash() { const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); return { g: p[0] || '', p: p[1] || '', arg: p.slice(2).join('/') || '' }; }
@@ -34,7 +36,7 @@ async function render() {
   if (!groups.includes(g)) g = groups[0];
   const pages = groupPages(g); if (!pages.find(x => x[0] === p)) p = pages[0][0];
   { const want = parseHash(); if (want.g !== g || want.p !== p) history.replaceState(null, '', '#/' + g + '/' + p); } // a page this role cannot open: show the address of the page actually displayed
-  $('#nav').innerHTML = groups.map(x => `<a href="#/${x}/${groupPages(x)[0][0]}" class="${x === g ? 'on' : ''}">${E(T(NAV[x].t))}</a>`).join('');
+  $('#nav').innerHTML = '<a href="/home/" class="allmods">⌂ ' + E(T('All modules')) + '</a>' + groups.map(x => `<a href="${MODULE_LINK[x] || '#/' + x + '/' + groupPages(x)[0][0]}" class="${x === g ? 'on' : ''}">${E(T(NAV[x].t))}${MODULE_LINK[x] ? ' ↗' : ''}</a>`).join('');
   $('#subnav').innerHTML = pages.length > 1 ? pages.map(x => `<a href="#/${g}/${x[0]}" class="${x[0] === p ? 'on' : ''}">${E(T(x[1]))}</a>`).join('') : '';
   $('#subnav').hidden = pages.length < 2;
   const title = (pages.find(x => x[0] === p) || [, ''])[1];

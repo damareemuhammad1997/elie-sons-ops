@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elie & Sons · Modules</title>
+<link rel="icon" href="/m/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* Elie & Sons — module launcher (kiosk). Same palette as the ERP: navy #10264a, white cards, Source Sans 3, Cormorant Garamond brand. */
+:root{color-scheme:light;--navy:#10264a;--navy2:#1b3766;--ink:#172033;--muted:#5a6577;--line:#e2e6ec;--panel:#f5f7fa;--info:#2459a6;--warn:#9a5b00;--warnb:#fcf1df;--ok:#1d7a46;--okb:#e6f4ec}
+*{box-sizing:border-box;min-width:0}
+html{background:#0b1a33}
+html,body{margin:0;min-height:100%}
+body{font:16px/1.5 "Source Sans 3",system-ui,sans-serif;color:#fff;background:radial-gradient(120% 80% at 50% 0%,#1b3766 0%,#10264a 55%,#0b1a33 100%) no-repeat;overflow-x:clip;min-height:100vh;display:flex;flex-direction:column}
+a{color:inherit}
+:focus-visible{outline:3px solid #9cc0ff;outline-offset:3px}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:20px max(4vw,16px) 0}
+.brand{font:600 34px/1 "Cormorant Garamond",Georgia,serif;text-decoration:none}
+.brand small{display:block;font:600 13px "Source Sans 3",sans-serif;color:#a9b8d3;margin-top:4px}
+.sp{flex:1}
+.clock{text-align:right;line-height:1.2}.clock b{font-size:26px;font-variant-numeric:tabular-nums}.clock span{display:block;font-size:13px;color:#a9b8d3}
+.who{font-size:14px;color:#dfe7f5;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:99px;padding:6px 14px}
+.who a{color:#fff;font-weight:600}
+.head{padding:22px max(4vw,16px) 6px;display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+h1{font:600 clamp(30px,4vw,44px)/1.05 "Cormorant Garamond",Georgia,serif;margin:0;text-wrap:balance}
+.hint{color:#a9b8d3;font-size:14px;margin:0}
+.stagewrap{position:relative}
+.stage{display:flex;gap:22px;overflow-x:auto;scroll-snap-type:x mandatory;padding:26px calc(50% - min(220px,42vw)) 30px;scrollbar-width:none;scroll-behavior:smooth}
+.stage::-webkit-scrollbar{display:none}
+.card{flex:none;width:min(440px,84vw);scroll-snap-align:center;background:#fff;color:var(--ink);border-radius:16px;padding:26px 26px 22px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 40px rgba(3,10,25,.35);transform:scale(.88);opacity:.55;transition:transform .35s cubic-bezier(.2,.8,.2,1),opacity .35s;cursor:pointer;min-height:400px;border:0;text-align:left;font:inherit}
+.card.sel{transform:scale(1);opacity:1;cursor:default}
+.card.off{filter:grayscale(1)}
+.ic{width:76px;height:76px;border-radius:20px;background:var(--navy);display:grid;place-items:center;flex:none}
+.ic svg{width:44px;height:44px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.card .row{display:flex;align-items:center;gap:14px}
+.card h2{font:600 32px/1.05 "Cormorant Garamond",Georgia,serif;color:var(--navy);margin:0}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:99px;padding:2px 9px;margin-top:4px}
+.tag.pv{background:var(--warnb);color:var(--warn)}.tag.lv{background:var(--okb);color:var(--ok)}.tag.no{background:var(--panel);color:var(--muted)}
+.card p{margin:0;color:var(--muted)}
+.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.links a{font-size:14px;font-weight:600;color:var(--navy2);background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:6px 12px;text-decoration:none}
+.links a:hover{border-color:var(--navy2)}
+.enter{margin-top:auto;display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;border-radius:10px;background:var(--navy);color:#fff;font-weight:700;font-size:17px;text-decoration:none}
+.enter:hover{background:var(--navy2)}
+.card.off .enter{background:#c7cdd6;pointer-events:none}
+.nav{position:absolute;top:50%;transform:translateY(-50%);width:54px;height:54px;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(16,38,74,.75);color:#fff;font-size:24px;cursor:pointer;z-index:2;display:grid;place-items:center}
+.nav:hover{background:var(--navy2)}.nav.p{left:max(2vw,8px)}.nav.n{right:max(2vw,8px)}
+.dock{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;padding:0 max(4vw,16px) 10px}
+.dock button{display:flex;flex-direction:column;align-items:center;gap:6px;width:104px;padding:10px 6px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#dfe7f5;cursor:pointer;font:600 13px/1.2 "Source Sans 3",sans-serif}
+.dock button svg{width:30px;height:30px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.dock button[aria-pressed=true]{background:#fff;color:var(--navy);border-color:#fff}
+.dock button.off{opacity:.45}
+footer{margin-top:auto;padding:18px max(4vw,16px) 22px;font-size:13px;color:#8fa1c2;display:flex;gap:14px;flex-wrap:wrap}
+footer a{color:#dfe7f5}
+@keyframes rise{from{opacity:0;transform:translateY(24px) scale(.88)}}
+.card{animation:rise .6s cubic-bezier(.2,.8,.2,1) backwards}
+@media(max-width:600px){.nav{display:none}.dock button{width:84px;font-size:12px}.card{min-height:300px;padding:22px}.card h2{font-size:28px}.clock b{font-size:20px}.brand{font-size:28px}}
+@media(prefers-reduced-motion:reduce){.card{animation:none;transition:none}.stage{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/home/">Elie &amp; Sons<small>Operations</small></a>
+  <span class="sp"></span>
+  <span class="who" id="who">Not signed in</span>
+  <div class="clock"><b id="time">--:--</b><span id="date"></span></div>
+</header>
+<div class="head"><h1 id="greet">Choose a module</h1><p class="hint">Use ← → or the buttons below to move between modules, then Enter to open.</p></div>
+<div class="stagewrap">
+  <button class="nav p" id="prev" aria-label="Previous module">‹</button>
+  <div class="stage" id="stage" role="listbox" aria-label="Modules"></div>
+  <button class="nav n" id="next" aria-label="Next module">›</button>
+</div>
+<div class="dock" id="dock" role="toolbar" aria-label="Choose a module"></div>
+<footer><span>Elie &amp; Sons Ltd · Roches-Brunes, Beau Bassin</span><a href="/erp/">ERP sign-in</a><a href="/m/">Fleet Connect phone app</a></footer>
+<script src="home.js"></script>
+</body>
+</html>
