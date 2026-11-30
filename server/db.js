@@ -149,6 +149,7 @@ function open(dir, file) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
   migrate();
   db.exec(SCHEMA);
+  db.exec('CREATE TABLE IF NOT EXISTS morgue_events(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), kind TEXT NOT NULL, at INTEGER NOT NULL, user_id TEXT, username TEXT, data TEXT, note TEXT); CREATE INDEX IF NOT EXISTS morgue_case ON morgue_events(case_id)');
   db.exec('CREATE TABLE IF NOT EXISTS login_failures(user_id TEXT NOT NULL, ip TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_at INTEGER, PRIMARY KEY(user_id, ip))');
   migrate();
   return db;

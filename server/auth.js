@@ -11,7 +11,7 @@ const P = {
   ENERGY_W: 'energy.write', ENERGY_APPROVE: 'energy.approve', STAFF_R: 'staff.read', STAFF_W: 'staff.write', RATES: 'rates.read', TIME_W: 'time.write', TIME_SUP: 'time.approve.supervisor', TIME_HR: 'time.approve.hr',
   PAYROLL: 'payroll.export', EXP_SUBMIT: 'expense.submit', EXP_APPROVE: 'expense.approve', ACCT: 'accounting.export', EXPORT_CONFIRM: 'export.confirm', COST_R: 'cost.read', COST_APPROVE: 'cost.approve',
   FIN_R: 'finance.read', FIN_W: 'finance.write', BUDGET_W: 'budget.write', PERIOD: 'period.lock', REPORTS: 'reports.read', SETTINGS: 'settings.admin', USERS: 'users.admin', AUDIT: 'audit.read',
-  TRACK: 'tracking.read', INCIDENT_W: 'incident.write', MOBILE: 'mobile.self', BACKUP: 'backup.admin'
+  TRACK: 'tracking.read', INCIDENT_W: 'incident.write', MOBILE: 'mobile.self', BACKUP: 'backup.admin', MORGUE_W: 'morgue.write'
 };
 const ALL = Object.values(P);
 const READ = [P.DASH, P.CASE_R, P.DECEASED, P.FLEET_R, P.STAFF_R, P.RATES, P.COST_R, P.FIN_R, P.REPORTS, P.AUDIT, P.TRACK];
@@ -20,8 +20,9 @@ const ROLES = {
   'Executive Management': { perms: READ.concat([P.COST_APPROVE]), nav: ['dashboard', 'operations', 'fleet', 'staff', 'finance', 'reports'], privileged: true },
   'Finance Manager': { perms: [P.DASH, P.CASE_R, P.COST_R, P.COST_APPROVE, P.FIN_R, P.FIN_W, P.BUDGET_W, P.EXP_APPROVE, P.ACCT, P.EXPORT_CONFIRM, P.PERIOD, P.REPORTS, P.RATES, P.STAFF_R, P.FLEET_R, P.ENERGY_APPROVE, P.MAINT_APPROVE, P.AUDIT], nav: ['dashboard', 'finance', 'staff', 'reports'], privileged: true },
   'Fleet Manager': { perms: [P.DASH, P.FLEET_R, P.FLEET_W, P.DOC_VERIFY, P.DEFECT_CLEAR, P.ODO_REVIEW, P.MAINT_APPROVE, P.ENERGY_W, P.ENERGY_APPROVE, P.INCIDENT_W, P.TRACK, P.REPORTS, P.CASE_R, P.EXP_SUBMIT], nav: ['dashboard', 'fleet', 'planning', 'reports'], privileged: true },
-  'Operations Manager': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.RUN_APPROVE, P.MISSION_CLOSE, P.FLEET_R, P.STAFF_R, P.TIME_W, P.TIME_SUP, P.TRACK, P.INCIDENT_W, P.REPORTS, P.ODO_REVIEW, P.DEFECT_CLEAR, P.EXP_SUBMIT, P.COST_R], nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'reports'], privileged: true },
+  'Operations Manager': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.RUN_APPROVE, P.MISSION_CLOSE, P.FLEET_R, P.STAFF_R, P.TIME_W, P.TIME_SUP, P.TRACK, P.INCIDENT_W, P.REPORTS, P.ODO_REVIEW, P.DEFECT_CLEAR, P.EXP_SUBMIT, P.COST_R, P.MORGUE_W], nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'reports'], privileged: true },
   'Dispatcher': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.FLEET_R, P.STAFF_R, P.TRACK, P.INCIDENT_W], nav: ['dashboard', 'operations', 'planning', 'fleet'], privileged: true },
+  'QC Officer': { perms: [P.DASH, P.CASE_R, P.DECEASED, P.MORGUE_W], nav: ['dashboard', 'operations'] },
   'Funeral Coordinator': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED], nav: ['dashboard', 'operations'] },
   'HR Officer': { perms: [P.DASH, P.STAFF_R, P.STAFF_W, P.RATES, P.TIME_W, P.TIME_HR, P.PAYROLL, P.EXPORT_CONFIRM, P.REPORTS], nav: ['dashboard', 'staff', 'reports'], privileged: true },
   'Maintenance Officer': { perms: [P.DASH, P.FLEET_R, P.FLEET_W, P.DEFECT_CLEAR, P.ODO_REVIEW, P.INCIDENT_W], nav: ['dashboard', 'fleet'] },

@@ -90,7 +90,7 @@ function master(env) {
   // user accounts — individual sign-in for every person
   const U = (username, role, emp, scope) => D.insert('users', { id: 'U-' + username, username, pass_hash: A.hashPassword(PW), role, employee_id: emp || null, entity_scope: (scope || {}).e || '*', branch_scope: (scope || {}).b || '*', active: 1, failed: 0, locked_until: 0, must_change: env === 'production' ? 1 : 0, created: now });
   U('admin', 'Super Administrator'); U('exec', 'Executive Management'); U('finance', 'Finance Manager'); U('finance2', 'Finance Manager'); U('fleet', 'Fleet Manager', 'E09'); U('fleet2', 'Maintenance Officer'); U('ops', 'Operations Manager', 'E01'); U('dispatcher', 'Dispatcher', 'E07'); U('dispatcher2', 'Dispatcher');
-  U('coordinator', 'Funeral Coordinator', 'E03'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
+  U('coordinator', 'Funeral Coordinator', 'E03'); U('qc', 'QC Officer'); U('hr', 'HR Officer'); U('auditor', 'Auditor (read-only)'); U('rosehill', 'Dispatcher', null, { b: 'B3' });
   [['jeanmarc', 'E01', 'Team Leader'], ['ravi', 'E02', 'Driver'], ['kevin', 'E04', 'Driver'], ['fabrice', 'E05', 'Funeral Assistant'], ['nadeem', 'E06', 'Driver'], ['vikash', 'E08', 'Funeral Assistant'], ['yannick', 'E10', 'Driver'], ['anil', 'E11', 'Driver'], ['chris', 'E12', 'Funeral Assistant']].forEach(x => U(x[0], x[2], x[1]));
   // office and field accounts of the same person stay linked to the employee record, so maker-checker controls recognise them
   // contracts (mirror of the funeral contract system for integration testing)
@@ -201,6 +201,7 @@ function history(now) {
     const runs = D.all('SELECT r.* FROM runs r JOIN missions m ON m.id=r.mission_id WHERE m.case_id=? ORDER BY r.planned_start', res.caseId);
     runs.forEach(r => { const out = simulateRun(r.id, r.planned_start + Math.round(rnd() * 10) * MIN, { rnd, gps: i % 2 === 0, battery: 88 }); clockOutAll((out.done || r.planned_end) + 25 * MIN); });
     clockOutAll(at(addDays(day, 1), '17:30') + (p.fun ? 0 : 0));
+    if (p.cem) qcDemo(res.caseId, rnd);
     if (!p.leaveUnapproved) runs.forEach(r => { try { M.approveRun(sup2(r.planned_end + 3 * HR), r.id, { note: 'Reviewed — synthetic history' }); } catch (e) { if (process.env.SEED_DEBUG) console.log('approve', r.id, e.message); } });
   });
   // timesheet approvals for older days (supervisor then a different HR officer)
@@ -212,6 +213,17 @@ function history(now) {
   ex('EXP-S2', 3, 'Cleaning (vehicle)', 'Sanitech Services (synthetic)', 'INV-2291', 4025, 525, 'VAT invoice', { supplier_vat_no: 'VAT20112233', vehicle_id: 'FL-003' });
   ex('EXP-S3', 2, 'Staff meals', 'Snack bar (synthetic)', 'R-1188', 640, 0, 'No VAT (receipt without VAT)', { status: 'Pending Approval', emp_id: 'E02', created_by: 'U-ravi' });
   D.run("UPDATE defects SET status='Cleared', cleared_by='fleet', cleared_at=?, clear_note='synthetic' WHERE status='Open'", now - DAY);
+}
+/* Sample QC steps at the P.A.S morgue between the arrival of the collection and the departure of the hearse. */
+function qcDemo(caseId, rnd) {
+  const c = D.one('SELECT * FROM cases WHERE id=?', caseId), inn = D.one("SELECT at FROM handovers WHERE case_id=? AND kind='Handover' AND location_id=? ORDER BY at LIMIT 1", caseId, c.funeral_home), out = D.one("SELECT at FROM handovers WHERE case_id=? AND kind='Collection' AND location_id=? ORDER BY at LIMIT 1", caseId, c.funeral_home);
+  if (!inn || !out || out.at - inn.at < 6 * HR) return;
+  const CL = require('./engine/morgue').checklists(), all = l => JSON.stringify({ checklist: Object.fromEntries(l.map(i => [i, true])), missing: [] });
+  const ev = (kind, t, data) => D.insert('morgue_events', { id: 'MG-' + caseId + '-' + kind, case_id: caseId, kind, at: t, user_id: 'U-qc', username: 'qc', data, note: null });
+  const t0 = inn.at + 10 * MIN;
+  ev('checkin', t0, JSON.stringify(Object.assign(JSON.parse(all(CL.checkin)), { idVerified: true })));
+  ev('prep_approved', t0 + 50 * MIN, JSON.stringify(Object.assign(JSON.parse(all(CL.prep)), { embalmer: 'Embalmer on duty (synthetic)', embalming: true })));
+  ev('ready', t0 + 4 * HR, all(CL.ready)); ev('cold_room', t0 + 4 * HR + 15 * MIN, JSON.stringify({ place: 'CR-' + (1 + Math.floor(rnd() * 3)) + ' / tray ' + (1 + Math.floor(rnd() * 8)) }));
 }
 function operationsNow(now) {
   const disp = ctxFor('dispatcher', now - 2 * HR), today = ymd(now), rnd = rng(7);

@@ -273,6 +273,40 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: st.every(x => x.planned_from === r.planned_start && x.planned_to <= r.planned_end + r.clean_min * 60e3), actual: st.map(x => x.emp_id + ' ' + iso(x.planned_from) + '–' + iso(x.planned_to)).join('; ') + ' (run ' + iso(r.planned_start) + '–' + iso(r.planned_end) + ')' };
   });
 
+
+  /* ---- funeral status and the QC Officer's steps at the P.A.S morgue ---- */
+  await test('V73-27', 'Funeral status follows a case through the 8 stages; the QC steps are checked and in order', async () => {
+    const qc = await E('qc'), t2 = t0 + 6 * 86400e3, steps = [];
+    const res = await disp('POST', '/api/operations', { template: 'BURIAL', assign: true, case: { branch_id: 'B1', deceased: 'V73 status (synthetic)', service_type: 'Burial', loc_deceased: 'H-VIC', funeral_home: 'FH-RH', ceremony: 'CH-SL', cemetery: 'CEM-BIG' }, missions: [
+      { kind: 'Collection', name: 'Collection', runs: [run(t0, 'FL-008', ['E11'], [leg('BASE-PL', 'H-VIC', { needs_collection: true }), leg('H-VIC', 'FH-RH', { needs_handover: true }), leg('FH-RH', 'BASE-PL')])] }] }).catch(e => ({ err: e }));
+    // FL-008 / Anil may be blocked (missing certificate, expired licence): fall back to a free collection vehicle and driver
+    const ops2 = res.err ? await disp('POST', '/api/operations', { template: null, assign: true, case: { branch_id: 'B1', deceased: 'V73 status (synthetic)', service_type: 'Burial', loc_deceased: 'H-VIC', funeral_home: 'FH-RH', ceremony: 'CH-SL', cemetery: 'CEM-BIG' }, missions: [
+      { kind: 'Collection', name: 'Collection', runs: [run(t2, 'FL-003', ['E04'], [leg('BASE-PL', 'H-VIC', { needs_collection: true }), leg('H-VIC', 'FH-RH', { needs_handover: true }), leg('FH-RH', 'BASE-PL')])] }] }) : res;
+    const cid = ops2.caseId || (await disp('GET', '/api/runs/' + ops2.runs[0])).mission.case_id, st = async () => (await qc('GET', '/api/cases/' + cid + '/status'));
+    steps.push('new ' + (await st()).stage);
+    const early = await refuse(qc('POST', '/api/cases/' + cid + '/qc', { action: 'checkin', idCode: 'x' })); steps.push('check-in before arrival ' + (early.code || 'ACCEPTED'));
+    const caseRec = DB().one('SELECT * FROM cases WHERE id=?', cid), R = ops2.runs[0];
+    // record the collection and the arrival at the morgue directly (the phone flow is covered by other tests)
+    DB().run("UPDATE runs SET status='In Progress', actual_start=? WHERE id=?", Date.now() - 3600e3, R);
+    const L = DB().all('SELECT * FROM legs WHERE run_id=? ORDER BY seq', R);
+    DB().run('UPDATE legs SET actual_dep=?, actual_arr=? WHERE id=?', Date.now() - 3500e3, Date.now() - 3000e3, L[0].id);
+    const H = (kind, loc, t, leg) => DB().run("INSERT INTO handovers(id, run_id, leg_id, case_id, kind, at, location_id, releasing_party, receiving_party, emp_id, doc_ref, id_method, id_verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)", 'HO-' + kind + t, R, leg, cid, kind, t, loc, 'A', 'B', 'E04', 'D', 'QR scan');
+    H('Collection', 'H-VIC', Date.now() - 3000e3, L[0].id); steps.push('collected ' + (await st()).stage); DB().run('UPDATE legs SET actual_dep=?, actual_arr=? WHERE id=?', Date.now() - 2900e3, Date.now() - 1800e3, L[1].id); H('Handover', 'FH-RH', Date.now() - 1800e3, L[1].id); steps.push('at morgue ' + (await st()).stage);
+    const CL = (await st()).checklists, all = l => Object.fromEntries(l.map(i => [i, true]));
+    const wrong = await refuse(qc('POST', '/api/cases/' + cid + '/qc', { action: 'checkin', idCode: 'DID-WRONG', checklist: all(CL.checkin) })); steps.push('wrong tag ' + (wrong.code || 'ACCEPTED'));
+    const order = await refuse(qc('POST', '/api/cases/' + cid + '/qc', { action: 'ready', checklist: all(CL.ready) })); steps.push('ready before check-in ' + (order.code || 'ACCEPTED'));
+    await qc('POST', '/api/cases/' + cid + '/qc', { action: 'checkin', idCode: caseRec.internal_ref, checklist: all(CL.checkin) }); steps.push('checked in ' + (await st()).stage);
+    // a vehicle cannot take a checked-in body before the QC checklist is completed
+    const blocked = (() => { try { require('../server/engine/morgue').checkLeaving(cid, 'FH-RH'); return 'allowed'; } catch (e) { return e.code; } })(); steps.push('collection at morgue before ready ' + blocked);
+    await qc('POST', '/api/cases/' + cid + '/qc', { action: 'prep_approved', embalmer: 'V73 embalmer', checklist: all(CL.prep) }); steps.push('prep ' + (await st()).stage);
+    await qc('POST', '/api/cases/' + cid + '/qc', { action: 'ready', checklist: all(CL.ready) }); steps.push('ready ' + (await st()).stage);
+    await qc('POST', '/api/cases/' + cid + '/qc', { action: 'cold_room', place: 'CR-1 / tray 2' }); const cold = await st(); steps.push('cold ' + cold.stage + ' ' + cold.label);
+    const disp2 = await refuse(qc('POST', '/api/runs/' + R + '/transition', { to: 'Cancelled', reason: 'x' })); steps.push('QC officer dispatching ' + (disp2.code || 'ALLOWED'));
+    const ov = await ops('GET', '/api/funeral-status'), row = ov.cases.find(x => x.id === cid);
+    const pass = steps.join('|') === ['new 0', 'check-in before arrival NOT_ARRIVED', 'collected 1', 'at morgue 2', 'wrong tag ID_MISMATCH', 'ready before check-in OUT_OF_SEQUENCE', 'checked in 3', 'collection at morgue before ready QC_NOT_COMPLETE', 'prep 4', 'ready 5', 'cold 6 In cold room', 'QC officer dispatching FORBIDDEN'].join('|') && row && row.stage === 6;
+    return { pass, actual: steps.join('; ') + '; overview row stage ' + (row && row.stage) };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

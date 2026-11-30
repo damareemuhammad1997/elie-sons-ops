@@ -17,6 +17,8 @@ function start(opts) {
   opts = opts || {};
   D.open(opts.dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data', ENV));
   if (!D.one("SELECT v FROM meta WHERE k='seeded'") && opts.seed !== false) require('./seed').seed({ env: ENV });
+  // demo databases created before the QC Officer role existed get its sample account (never in production)
+  if (ENV !== 'production' && D.one("SELECT v FROM meta WHERE k='seeded'") && !D.one("SELECT id FROM users WHERE username='qc'")) D.insert('users', { id: 'U-qc', username: 'qc', pass_hash: A.hashPassword(require('./seed').PW), role: 'QC Officer', employee_id: null, entity_scope: '*', branch_scope: '*', active: 1, failed: 0, locked_until: 0, must_change: 0, created: Date.now() });
   if (!process.env.APP_ENV && !opts.quiet) console.warn('[warning] APP_ENV is not set: running in DEVELOPMENT mode with demo data and demo accounts sharing one published password. Set APP_ENV=production for real use.');
   const { routes } = require('./api');
   const log = fs.createWriteStream(path.join(D.dataDir, 'access.log'), { flags: 'a' });

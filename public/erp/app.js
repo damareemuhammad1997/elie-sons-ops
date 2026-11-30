@@ -15,7 +15,7 @@ const ro = () => S.me && S.me.readOnly;
 /* ---------- navigation (8 role-based groups) ---------- */
 const NAV = {
   dashboard: { t: 'Dashboard', pages: [['home', 'Dashboard', 'dashboard.read']] },
-  operations: { t: 'Funeral Operations', pages: [['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
+  operations: { t: 'Funeral Operations', pages: [['status', 'Funeral status', 'case.read'], ['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
   planning: { t: 'Resource Planning', pages: [['calendar', 'Resource calendar', 'case.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   fleet: { t: 'Fleet Management', pages: [['vehicles', 'Vehicles', 'fleet.read'], ['compliance', 'Compliance', 'fleet.read'], ['maintenance', 'Maintenance', 'fleet.read'], ['energy', 'Fuel & electricity', 'fleet.read'], ['odometer', 'Odometer review', 'fleet.read'], ['incidents', 'Incidents', 'fleet.read'], ['tracking', 'Live tracking', 'tracking.read']] },
   staff: { t: 'Staff & Attendance', pages: [['employees', 'Employees', 'staff.read'], ['timesheets', 'Timesheets', 'staff.read'], ['schedules', 'Schedules', 'staff.read'], ['payroll', 'Payroll exports', 'payroll.export|audit.read']] },
@@ -236,6 +236,7 @@ async function caseDetail(v, id) {
   v.innerHTML = `<div class="bar"><a href="#/operations/cases">← ${T('Funeral cases')}</a><h2 style="margin:0">${E(c.id)}</h2>${badge(c.status)}<span class="sp"></span>
    ${can('case.write') && !ro() ? `<button class="btn" data-act="caseEdit" data-id="${E(c.id)}">Amend case</button><button class="btn pri" data-go="#/operations/wizard/${E(c.id)}">+ Add mission to this case</button>` : ''}</div>
   ${caseSummary(d, k)}
+  <div id="fsPanel"></div>
   <div class="grid g2"><div class="panel"><h3>Case</h3>${kv([['Contract', E(c.contract_no || 'Non-contractual service')], ['Deceased', E(c.deceased)], ['Internal ID code', `<code>${E(c.internal_ref)}</code> <span class="note">printed on the identification tag; scanned at collection and handover</span>`], ['Service type', E(c.service_type)], ['Date of death', fd(c.dod)], ['Contact', E(c.contact)], ['Place of collection', E(loc(c.loc_deceased))], ['Funeral home', E(loc(c.funeral_home))], ['Ceremony', E(loc(c.ceremony))], ['Cemetery / crematorium', E(loc(c.cemetery))], ['Funeral date & time', fdt(c.funeral_at)], ['Instructions', E(c.instructions)], ['Registered', fdt(c.registered) + ' by ' + E(c.created_by)]])}</div>
   <div class="panel"><h3>Cost of this case</h3><p class="note">Each run is counted once, in the bucket of its current cost status. Approved costs are locked versions.</p>
    <div class="grid g3">${['Budgeted', 'Planned', 'Committed', 'Provisional actual', 'Approved actual', 'Final'].map(s => `<div><div class="small muted">${T(s)}</div><div class="big" style="font-size:20px">${rs(B[s])}</div></div>`).join('')}</div>
@@ -245,7 +246,7 @@ async function caseDetail(v, id) {
   <div class="grid g2"><div class="panel"><h3>Chain of custody</h3>${tbl([['When', h => fdt(h.at)], ['Event', h => E(h.kind)], ['Location', h => E(h.location)], ['Released by', 'releasing_party'], ['Received by', 'receiving_party'], ['Document', 'doc_ref'], ['Identity check', h => E(h.id_method) + (h.id_verified ? ' ' + badge('Verified') : '') + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')], ['Staff', h => E(h.employee)]], d.custody, { empty: 'No custody events recorded yet.' })}</div>
   <div class="panel"><h3>Incidents & expenses</h3>${tbl([['Incident', 'id'], ['When', i => fdt(i.at)], ['Category', 'category'], ['Status', i => badge(i.status)]], d.incidents, { empty: 'No incidents.' })}${tbl([['Expense', 'id'], ['Category', 'category'], ['Gross', x => rs(x.gross), 'r'], ['Status', x => badge(x.status)]], d.expenses, { empty: 'No direct expenses.' })}</div></div>
   ${d.audit.length ? `<h2>History</h2>${auditTable(d.audit.slice(0, 60))}` : ''}`;
-  S.case = c;
+  S.case = c; caseStatusPanel(c.id);
 }
 function caseSummary(d, k) {
   const st = k.completion || {}, sumL = f => k.lines.reduce((t, l) => t + (f(l.cost) || 0), 0), other = (k.otherExpenses || []).reduce((t, x) => t + x.net, 0);
@@ -530,3 +531,41 @@ PAGES.tracking = async v => {
 };
 
 window.addEventListener("DOMContentLoaded", boot);
+
+/* ======================================================================= FUNERAL STATUS (overview of every case + QC steps at the P.A.S morgue) */
+const fsBar = st => `<div class="fsbar" title="${E(st.label || '')}">${st.stages.filter(x => x.n > 0).map(x => `<i class="${x.na ? 'na' : x.skipped ? 'skip' : x.n === st.stage ? 'cur' : x.at ? 'done' : ''}" title="${E((FS_LABEL[x.n] || '') + (x.at ? ' · ' + fdt(x.at) : x.skipped ? ' · not recorded' : x.na ? ' · not applicable' : ''))}"></i>`).join('')}</div>`;
+let FS_LABEL = {};
+PAGES.status = async v => {
+  const q = S.fsQ || {}, d = await api('GET', '/api/funeral-status?' + qs(q)); FS_LABEL = Object.fromEntries(d.stages.map(x => [x.n, x.label]));
+  const since = t => { if (!t) return ''; const m = Math.round((d.now - t) / 60e3); return m < 60 ? m + ' min' : m < 48 * 60 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
+  v.innerHTML = `<div class="bar"><span class="note">Where every deceased is, from the call to the burial or cremation. Live — updates automatically.</span><span class="sp"></span>
+    <label class="f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="fsAll" ${q.all ? 'checked' : ''}> Include older completed cases</label></div>
+  <div class="fscount">${d.counts.map(c => `<button class="fsc ${String(q.stage) === String(c.n) ? 'on' : ''} ${c.n === 8 ? 'end' : ''}" data-act="fsStage" data-n="${c.n}" title="${E(c.label)}"><b>${c.count}</b><span>${c.n ? c.n + '. ' : ''}${E(c.short)}</span></button>`).join('')}</div>
+  ${q.stage != null && q.stage !== '' ? `<p class="note">Showing stage ${E(q.stage)} only · <a href="#" data-act="fsStage" data-n="">show all stages</a></p>` : ''}
+  ${tbl([['Case', x => `<b>${E(x.id)}</b><div class="small muted">${E(x.service_type)}</div>`], can('deceased.read') && ['Deceased', x => E(x.deceased)], ['Funeral', x => x.funeral_at ? fdt(x.funeral_at) : '—'], ['Progress', x => fsBar(x) + `<div class="small muted">${x.stage}/8</div>`], ['Current stage', x => `<b>${E(x.label)}</b><div class="small muted">${x.since ? 'since ' + fdt(x.since) + ' (' + since(x.since) + ')' : ''}</div>${x.skipped.length ? `<div class="small" style="color:var(--bad)">Not recorded: ${x.skipped.map(k => E((d.stages.find(s => s.key === k) || {}).short || k)).join(', ')}</div>` : ''}`], ['Next', x => E(x.next || '—')]].filter(Boolean), d.cases, { go: x => '#/operations/cases/' + encodeURIComponent(x.id), empty: 'No case at this stage.' })}
+  <div class="legend" style="margin-top:8px"><span><i class="fsl done"></i>Done</span><span><i class="fsl cur"></i>Current stage</span><span><i class="fsl skip"></i>Passed with no record</span><span><i class="fsl na"></i>Not applicable</span><span><i class="fsl"></i>To come</span></div>`;
+  $('#fsAll').onchange = e => { S.fsQ = Object.assign({}, q, { all: e.target.checked ? 1 : '' }); render(); };
+};
+ACT.fsStage = d => { const q = S.fsQ || {}; S.fsQ = Object.assign({}, q, { stage: d.n === '' || String(q.stage) === String(d.n) ? '' : d.n }); render(); };
+async function caseStatusPanel(id) {
+  const el = $('#fsPanel'); if (!el) return;
+  let st; try { st = await api('GET', '/api/cases/' + encodeURIComponent(id) + '/status'); } catch (e) { el.innerHTML = ''; return; }
+  S.fs = st; FS_LABEL = Object.fromEntries(st.stages.map(x => [x.n, x.label]));
+  const w = can('morgue.write') && !ro(), has = k => st.morgue.some(x => x.kind === k), act = (a, l, cls) => `<button class="btn sm ${cls || ''}" data-act="${a}">${E(l)}</button>`;
+  const btn = w && !st.cancelled ? (!has('checkin') ? act('qcCheckin', 'QC check-in', 'pri') : !has('prep_approved') ? act('qcPrep', 'Approve preparation checklist', 'pri') : !has('ready') ? act('qcReady', 'Complete QC checklist', 'pri') : (act('qcCold', has('cold_room') ? 'Move in cold room' : 'Place in cold room') + (has('released') ? '' : act('qcRelease', 'Release to transfer team')))) : '';
+  el.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="bar" style="margin-bottom:6px"><h3 style="margin:0">Funeral status</h3><b>${E(st.label)}</b>${st.since ? `<span class="note">since ${fdt(st.since)}</span>` : ''}<span class="sp"></span>${btn}</div>
+   ${fsBar(st)}<ol class="fst">${st.stages.filter(x => x.n > 0).map(x => `<li class="${x.na ? 'na' : x.skipped ? 'skip' : x.n === st.stage ? 'cur' : x.at ? 'done' : ''}"><b>${x.n}. ${E(x.label)}</b> <span class="small muted">${x.at ? fdt(x.at) : x.skipped ? 'not recorded' : x.na ? 'not applicable to this service' : ''}</span>${x.info ? `<div class="small">${E(x.info)}</div>` : ''}</li>`).join('')}</ol>
+   ${st.next ? `<p class="note">Next: ${E(st.next)}</p>` : ''}
+   ${st.morgue.length ? `<details><summary class="small">QC records (${st.morgue.length})</summary>${tbl([['When', x => fdt(x.at)], ['Step', x => E(x.kind)], ['By', 'username'], ['Details', x => E([x.data.place, x.data.embalmer && 'embalmer ' + x.data.embalmer, x.data.to && 'to ' + x.data.to, x.data.idVerified === false && 'identity not scanned', (x.data.missing || []).length && 'open items: ' + x.data.missing.join('; ')].filter(Boolean).join(' · '))], ['Note', x => E(x.note || '')]], st.morgue)}</details>` : ''}</div>`;
+}
+function qcAsk(title, action, extra, list, intro) {
+  const items = list || [];
+  ask(title + ' — ' + S.case.id, extra.concat(items.length ? [{ t: 'html', html: '<b class="small">Checklist</b>' }] : []).concat(items.map((it, i) => ({ k: 'c' + i, l: it, t: 'check', w: 'w3' }))).concat([{ k: 'note', l: items.length ? 'Note (required if an item is not ticked)' : 'Note', t: 'textarea', w: 'w3' }]), 'Save',
+    v => { const b = { action, note: v.note || undefined, checklist: Object.fromEntries(items.map((it, i) => [it, !!v['c' + i]])) }; extra.forEach(f => { if (f.k) b[f.k] = v[f.k]; }); return api('POST', '/api/cases/' + encodeURIComponent(S.case.id) + '/qc', b); },
+    { intro: intro ? '<p class="note">' + intro + '</p>' : '', ok: 'Saved.' });
+}
+ACT.qcCheckin = () => qcAsk('QC check-in at the morgue', 'checkin', [{ k: 'idCode', l: 'Identity code on the tag (scan or type)', help: 'Must match the case\'s internal ID code. Leave empty only if the tag cannot be read, and explain in the note.' }], S.fs.checklists.checkin, 'Check the identity tag and the fiche de morgue before accepting the body.');
+ACT.qcPrep = () => qcAsk('Approve preparation checklist', 'prep_approved', [{ k: 'embalmer', l: 'Embalmer', req: true }, { k: 'embalming', l: 'Embalming to be done', t: 'check' }], S.fs.checklists.prep);
+ACT.qcReady = () => qcAsk('Complete QC checklist — body ready', 'ready', [], S.fs.checklists.ready, 'Confirm the preparation was done as the fiche de morgue instructs.');
+ACT.qcCold = () => qcAsk('Cold room', 'cold_room', [{ k: 'place', l: 'Cold room place (e.g. CR-1 / tray 4)', req: true }], []);
+ACT.qcRelease = () => qcAsk('Release to the transfer team', 'released', [{ k: 'to', l: 'Released to (team leader or hearse driver)', req: true }], [], 'The hearse can then collect the body. A vehicle cannot collect a checked-in body before the QC checklist is completed.');

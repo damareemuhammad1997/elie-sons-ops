@@ -130,6 +130,11 @@ r('GET', '/api/cases/:id', (ctx, q, b, req, p) => {
     incidents: runIds.length ? D.all('SELECT * FROM incidents WHERE run_id IN (' + runIds.map(() => '?').join(',') + ')', ...runIds) : [],
     expenses: D.all('SELECT * FROM expenses WHERE case_id=?', c.id), audit: D.all("SELECT * FROM audit_log WHERE ref=? OR ref IN (SELECT id FROM missions WHERE case_id=?) OR ref IN (SELECT r.id FROM runs r JOIN missions m ON m.id=r.mission_id WHERE m.case_id=?) ORDER BY id DESC LIMIT 500", c.id, c.id, c.id) };
 });
+/* ---------- funeral status (overview of every case, and the QC Officer's steps at the morgue) ---------- */
+const MG = require('./engine/morgue');
+r('GET', '/api/funeral-status', (ctx, q) => { ctx.need(P.CASE_R); return MG.overview(ctx, q); });
+r('GET', '/api/cases/:id/status', (ctx, q, b, req, p) => { ctx.need(P.CASE_R); const c = D.one('SELECT * FROM cases WHERE id=?', p.id); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); ctx.scope(c.branch_id, c.entity_id); return Object.assign(MG.status(c), { checklists: MG.checklists() }); });
+r('POST', '/api/cases/:id/qc', (ctx, q, b, req, p) => { ctx.write(P.MORGUE_W, 'record QC steps at the morgue'); return MG.record(ctx, p.id, b); });
 r('PATCH', '/api/cases/:id', (ctx, q, b, req, p) => D.tx(() => {
   ctx.write(P.CASE_W, 'amend funeral cases'); const c = D.one('SELECT * FROM cases WHERE id=?', p.id); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); ctx.scope(c.branch_id, c.entity_id);
   const reason = str(b.reason, 'Reason for amendment'), ch = {};

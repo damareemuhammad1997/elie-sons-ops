@@ -153,6 +153,10 @@ function custody(ctx, runId, empId, seq, kind, data, at) {
   const id = rid('HO');
   D.insert('handovers', { id, run_id: runId, leg_id: l.id, case_id: c ? c.id : null, kind, at: at || ctx.now, location_id: l.to_loc, releasing_party: rel, receiving_party: rec, emp_id: empId, witness_emp_id: data.witnessEmpId || null, doc_ref: doc, id_method: method, scanned_code: data.scannedCode || null, id_verified: verified, exception: data.exception || null, gps_lat: data.gps && data.gps.lat, gps_lng: data.gps && data.gps.lng, gps_acc: data.gps && data.gps.acc, device_id: ctx.device || null });
   if (data.exception) N.notify({ role: 'Dispatcher', title: kind + ' exception — ' + runId, body: data.exception, prio: 'High', link: 'run:' + runId, dedupe: 'hox:' + id });
+  if (kind === 'Collection' && c) { // leaving the P.A.S morgue: the QC Officer must have completed the checklist once the body was checked in
+    const gap = require('./morgue').checkLeaving(c.id, l.to_loc);
+    if (gap && !require('./manage').seeding) { const fl = D.J(D.one('SELECT flags FROM runs WHERE id=?', runId).flags, []); fl.push(gap); D.update('runs', runId, { flags: JSON.stringify(fl) }); N.notify({ role: 'Operations Manager', title: 'Body left the morgue without QC — case ' + c.id, body: gap + '. Run ' + runId + '.', prio: 'High', link: 'case:' + c.id, dedupe: 'qcleave:' + c.id }); }
+  }
   if (kind === 'Collection' && c) { // first collection: from the place of death; later ones: where the last handover left the deceased
     const last = D.one("SELECT * FROM handovers WHERE case_id=? AND id<>? ORDER BY at DESC, rowid DESC LIMIT 1", c.id, id);
     const ok = last ? last.kind === 'Handover' && last.location_id === l.to_loc : !c.loc_deceased || l.to_loc === c.loc_deceased;
