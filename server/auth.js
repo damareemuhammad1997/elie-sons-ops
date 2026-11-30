@@ -23,7 +23,7 @@ const ROLES = {
   'Operations Manager': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.RUN_APPROVE, P.MISSION_CLOSE, P.FLEET_R, P.STAFF_R, P.TIME_W, P.TIME_SUP, P.TRACK, P.INCIDENT_W, P.REPORTS, P.ODO_REVIEW, P.DEFECT_CLEAR, P.EXP_SUBMIT, P.COST_R, P.MORGUE_W, P.INTAKE, P.SALES, P.TRANSFER], nav: ['dashboard', 'operations', 'planning', 'fleet', 'staff', 'reports'], privileged: true },
   'Dispatcher': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.FLEET_R, P.STAFF_R, P.TRACK, P.INCIDENT_W, P.TRANSFER], nav: ['dashboard', 'operations', 'planning', 'fleet'], privileged: true },
   'QC Officer': { perms: [P.DASH, P.CASE_R, P.DECEASED, P.MORGUE_W, P.TRANSFER, P.FLEET_R, P.STAFF_R, P.TRACK], nav: ['dashboard', 'operations', 'planning'] },
-  'Platform Agent': { perms: [P.DASH, P.CASE_R, P.INTAKE], nav: ['dashboard', 'operations'] },
+  'Platform Agent': { perms: [P.DASH, P.CASE_R, P.DECEASED, P.INTAKE], nav: ['dashboard', 'operations'] },
   'Sales Officer': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.INTAKE, P.SALES, P.TRACK], nav: ['dashboard', 'operations', 'planning'] },
   'Planning Officer': { perms: [P.DASH, P.CASE_R, P.CASE_W, P.DECEASED, P.DISPATCH, P.FLEET_R, P.STAFF_R, P.TRACK, P.INCIDENT_W, P.TRANSFER], nav: ['dashboard', 'operations', 'planning', 'fleet'], privileged: true },
   'SFR': { perms: [P.MOBILE, P.EXP_SUBMIT], nav: [] },

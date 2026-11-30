@@ -573,20 +573,59 @@ ACT.qcRelease = () => qcAsk('Release to the transfer team', 'released', [{ k: 't
 /* ======================================================================= INTAKE AND SALES OPERATION (the client's mind map: platform → sales lists → QC transfer) */
 const placeOpts = () => (S.ref.locations || []).filter(l => !['Branch', 'Vehicle servicing centre', 'EV charging station'].includes(l.type)).map(l => [l.id, l.name + ' · ' + l.type]);
 const morgueOpts = () => (S.ref.locations || []).filter(l => l.type === 'Funeral home').map(l => [l.id, l.name]);
+/* The telephonist's call sheet ("Attendance by telephonist"), same sections as the paper form. Used to register a call and to amend it later. */
+function callFields(sh, o, c) {
+  sh = sh || {}; c = c || {}; const O = S.callOpt || {}, H = t => ({ t: 'html', w: 'w3', html: `<h4 style="margin:12px 0 2px;border-bottom:1px solid var(--line);padding-bottom:3px">${E(t)}</h4>` });
+  return [
+    H('Call'), { k: 'shift', l: 'Day / night', t: 'select', o: O.shift || ['Day', 'Night'], v: sh.shift, help: 'Filled from the time if left empty' }, { k: 'call_at', l: 'Date and time of the call', t: 'datetime', v: ES.localIso(sh.call_at || Date.now()), req: true },
+    { k: 'telephonist', l: 'Name of telephonist', v: sh.telephonist || (S.me.employee ? S.me.employee.name : S.me.username) }, { k: 'coordinator', l: 'Name of coordinator informed', t: 'select', o: O.coordinators || [], v: sh.coordinator }, { k: 'coordinator_at', l: 'Time coordinator informed (HH:MM)', v: sh.coordinator_at },
+    H('Deceased person'), !o.edit && { k: 'not_yet_deceased', l: 'Not yet deceased (enquiry / pre-arrangement)', t: 'check', w: 'w3' },
+    { k: 'deceased', l: 'Name of deceased person', v: c.deceased, req: !!o.edit, w: 'w2' }, { k: 'maiden_name', l: 'Maiden name', v: sh.maiden_name }, { k: 'nic', l: 'NIC of deceased person', v: sh.nic, help: '14 characters, e.g. A0101601234567' },
+    { k: 'dod', l: 'Date of death', t: 'date', v: c.dod }, { k: 'cause', l: 'Cause of death', t: 'select', o: O.cause || [], v: sh.cause }, { k: 'deceased_address', l: 'Address of deceased person', v: sh.deceased_address, w: 'w3' },
+    H('Contact person'), { k: 'contact_name', l: 'Contact person', v: sh.contact_name, req: true }, { k: 'tel1', l: 'Tel 1', v: sh.tel1, req: true }, { k: 'tel2', l: 'Tel 2', v: sh.tel2 },
+    { k: 'contact_address', l: 'Address of contact', v: sh.contact_address, w: 'w2' }, { k: 'relationship', l: 'Subscriber relationship with deceased', t: 'select', o: O.relationship || [], v: sh.relationship },
+    H('Client'), { k: 'fs_number', l: 'FS number (funeral scheme)', v: sh.fs_number, help: 'Fills the scheme details below when found' }, !o.edit && { k: 'client_type', l: 'Otherwise', t: 'select', o: [['Invoice', 'Invoice'], ['Quotation', 'Quotation'], ['Repatriation', 'Repatriation']] },
+    H('Place of death'), { k: 'place_kind', l: 'Residence / hospital / clinic / home of rest', t: 'select', o: O.place_kind || [], v: sh.place_kind }, { k: 'place_detail', l: 'Details (ward, room, directions)', v: sh.place_detail, w: 'w2' },
+    { k: 'loc_deceased', l: 'Place from the list', t: 'select', o: placeOpts(), v: c.loc_deceased, w: 'w2' },
+    !o.edit && { t: 'html', w: 'w3', html: '<span class="note">Not in the list (e.g. a residence)? Fill the next two fields instead and it is added.</span>' }, !o.edit && { k: 'new_place_name', l: 'New place — name', help: 'e.g. Residence — Solferino' }, !o.edit && { k: 'new_place_map', l: 'New place — Google Maps link or "lat, lng"', w: 'w2' },
+    { k: 'doctor_kind', l: 'Doctor', t: 'select', o: O.doctor_kind || [], v: sh.doctor_kind }, { k: 'doctor_name', l: 'Doctor name', v: sh.doctor_name },
+    H('Funeral scheme members'), { k: 'scheme_entry', l: 'Date of entry', t: 'date', v: sh.scheme_entry }, { k: 'scheme_plan', l: 'Plan', t: 'select', o: O.plans || [], v: sh.scheme_plan }, { k: 'scheme_effective', l: 'Effective date', t: 'date', v: sh.scheme_effective },
+    { k: 'scheme_arrears', l: 'Arrears (Rs)', v: sh.scheme_arrears }, { k: 'scheme_next_payment', l: 'Next payment', t: 'date', v: sh.scheme_next_payment }, { k: 'scheme_payment_mode', l: 'Payment mode', t: 'select', o: O.scheme_payment_mode || [], v: sh.scheme_payment_mode },
+    { k: 'scheme_comment', l: 'Comment', v: sh.scheme_comment, w: 'w3' },
+    !o.edit && H('For Sales Operation'), !o.edit && { k: 'branch_id', l: 'Branch', t: 'select', o: (S.ref.branches || []).map(b => [b.id, b.name]), req: true, v: (S.ref.branches[0] || {}).id }, !o.edit && { k: 'notes', l: 'Notes for Sales', t: 'textarea', w: 'w3' }
+  ].filter(Boolean);
+}
+async function callOptions() { if (!S.callOpt) S.callOpt = await api('GET', '/api/intake/options').catch(() => ({})); return S.callOpt; }
+/* When an FS number is typed, the scheme part of the sheet is filled from the contract system (the telephonist can still change it). */
+function watchFs(form) {
+  const f = form.querySelector('[name=fs_number]'); if (!f) return; let last = '';
+  f.addEventListener('change', async () => { const no = f.value.trim(); if (!no || no === last) return; last = no; let r; try { r = await api('GET', '/api/intake/scheme/' + encodeURIComponent(no)); } catch (e) { return; }
+    let note = form.querySelector('.fsnote'); if (!note) { note = document.createElement('span'); note.className = 'note fsnote'; f.parentNode.appendChild(note); }
+    if (!r.found) { note.innerHTML = '<span style="color:var(--bad)">Not found in the contract system — Sales will check.</span>'; return; }
+    note.textContent = 'Found: ' + r.plan + ' · ' + r.status + ' · ' + r.holder; const plan = form.querySelector('[name=scheme_plan]'); if (plan && !plan.value) { if (![...plan.options].some(o => o.value === r.plan)) plan.add(new Option(r.plan, r.plan)); plan.value = r.plan; } });
+}
+const clean = b => { Object.keys(b).forEach(k => { if (b[k] === '' || b[k] === false) delete b[k]; }); return b; };
 PAGES.intake = async v => {
-  const mine = await api('GET', '/api/sales').catch(() => ({ cases: [] }));
-  v.innerHTML = `<div class="grid g2"><div class="panel"><h3>Register a call</h3><p class="note">What the caller tells the platform. Sales Operation is alerted at once and sorts the case.</p><form id="callF">${fields([
-    { k: 'caller_name', l: 'Caller name', req: true }, { k: 'caller_phone', l: 'Caller phone', req: true }, { k: 'caller_relation', l: 'Relation to the deceased' },
-    { k: 'deceased', l: 'Name of the deceased (or of the person, if not yet deceased)', req: true, w: 'w2' }, { k: 'not_yet_deceased', l: 'Not yet deceased (pre-arrangement / enquiry)', t: 'check' }, { k: 'dod', l: 'Date of death', t: 'date' },
-    { k: 'loc_deceased', l: 'Place of death (from the list)', t: 'select', o: placeOpts(), w: 'w2' },
-    { t: 'html', html: '<span class="note">Not in the list (e.g. a home)? Fill the next three fields instead.</span>' },
-    { k: 'new_place_name', l: 'New place — name', help: 'e.g. Family residence — Vacoas' }, { k: 'new_place_map', l: 'New place — Google Maps link or "lat, lng"' }, { k: 'address', l: 'Address / directions', w: 'w2' },
-    { k: 'branch_id', l: 'Branch', t: 'select', o: (S.ref.branches || []).map(b => [b.id, b.name]), req: true, v: (S.ref.branches[0] || {}).id }, { k: 'contract_no', l: 'Contract number (if the family has one)' },
-    { k: 'client_type', l: 'Client type (if known)', t: 'select', o: ['Scheme', 'Invoice', 'Quotation', 'Not yet deceased', 'Repatriation'] }, { k: 'notes', l: 'Notes for Sales', t: 'textarea', w: 'w3' }])}
-    <p class="err" id="callErr"></p><div class="bar"><button class="btn pri">Register the call</button></div></form></div>
-   <div class="panel"><h3>Recent calls</h3>${tbl([['Case', x => `<b>${E(x.id)}</b>`], ['Received', x => fdt(x.registered)], ['Caller', 'caller'], ['Place', x => E(x.place || '—')], ['Sorted as', x => x.client_type ? E(x.client_type) : badge('Pending')], ['SFR', x => E(x.sfr || '—')]], (mine.cases || []).slice(0, 15), { go: x => '#/operations/cases/' + x.id, empty: 'No recent call.' })}</div></div>`;
-  $('#callF').onsubmit = async ev => { ev.preventDefault(); const b = readForm(ev.target); Object.keys(b).forEach(k => { if (b[k] === '') delete b[k]; }); try { const r = await api('POST', '/api/intake', b); toast('Call registered: ' + r.id + ' — Sales Operation alerted.'); go('#/operations/cases/' + r.id); } catch (e) { $('#callErr').textContent = errText(e); } };
+  await callOptions(); const mine = await api('GET', '/api/sales').catch(() => ({ cases: [] }));
+  v.innerHTML = `<div class="panel"><div class="bar" style="margin-bottom:4px"><h3 style="margin:0">Attendance by telephonist</h3><span class="note">Sales Operation is alerted as soon as the call is registered. Everything can be corrected later from the case.</span></div>
+   <form id="callF">${fields(callFields({}, {}))}<p class="err" id="callErr"></p><div class="bar"><button class="btn pri">Register the call</button></div></form></div>
+   <div class="panel" style="margin-top:12px"><h3>Recent calls</h3>${tbl([['Case', x => `<b>${E(x.id)}</b>`], ['Received', x => fdt(x.registered)], ['Contact', 'caller'], ['Place', x => E(x.place || '—')], ['Sorted as', x => x.client_type ? E(x.client_type) : badge('Pending')], ['SFR', x => E(x.sfr || '—')]], (mine.cases || []).slice(0, 15), { go: x => '#/operations/cases/' + x.id, empty: 'No recent call.' })}</div>`;
+  watchFs($('#callF'));
+  $('#callF').onsubmit = async ev => { ev.preventDefault(); const b = clean(readForm(ev.target)); const btn = ev.target.querySelector('button.pri'); btn.disabled = true; try { const r = await api('POST', '/api/intake', b); toast('Call registered: ' + r.id + ' — Sales Operation alerted.'); go('#/operations/cases/' + r.id); } catch (e) { $('#callErr').textContent = errText(e); btn.disabled = false; } };
 };
+ACT.callEdit = async () => { await callOptions(); const s = S.intake;
+  ask('Amend call sheet — ' + S.case.id, callFields(s.sheet || {}, { edit: true }, { deceased: s.deceased, dod: s.dod, loc_deceased: s.loc_deceased }).concat([{ k: 'reason', l: 'Reason for the change (kept in the history)', req: true, w: 'w3' }]), 'Save changes',
+    b => api('PATCH', '/api/cases/' + encodeURIComponent(S.case.id) + '/call', b), { done: r => { toast(r.changed && r.changed.length ? 'Updated: ' + r.changed.join(', ') : 'Nothing changed.'); refresh(); } });
+  watchFs($('#askF')); };
+function sheetView(s) {
+  const sh = s.sheet; if (!sh) return '<p class="note">No call sheet (case created before the intake process).</p>';
+  const L = (k, v) => v ? [k, E(v)] : null, d = x => x ? fd(x) : null;
+  return `<div class="grid g3" style="gap:10px">
+   <div>${kv([L('Call', fdt(sh.call_at) + ' · ' + (sh.shift || '')), L('Telephonist', sh.telephonist), L('Coordinator', [sh.coordinator, sh.coordinator_at].filter(Boolean).join(' at '))].filter(Boolean))}</div>
+   <div>${kv([L('Maiden name', sh.maiden_name), L('NIC', sh.nic), L('Cause of death', sh.cause), L('Address of deceased', sh.deceased_address), L('Place of death', [sh.place_kind, sh.place_detail].filter(Boolean).join(' · ')), L('Doctor', [sh.doctor_kind, sh.doctor_name].filter(Boolean).join(' · '))].filter(Boolean))}</div>
+   <div>${kv([L('Contact', [sh.contact_name, sh.relationship].filter(Boolean).join(' · ')), sh.tel1 && ['Tel', [sh.tel1, sh.tel2].filter(Boolean).map(t => `<a href="tel:${E(t)}">${E(t)}</a>`).join(' · ')], L('Address of contact', sh.contact_address), L('FS number', sh.fs_number ? sh.fs_number + (s.fs_unverified ? ' (not found in the contract system)' : '') : null),
+     L('Scheme', [sh.scheme_plan, sh.scheme_entry && 'entry ' + d(sh.scheme_entry), sh.scheme_effective && 'effective ' + d(sh.scheme_effective), sh.scheme_arrears && 'arrears Rs ' + sh.scheme_arrears, sh.scheme_next_payment && 'next payment ' + d(sh.scheme_next_payment), sh.scheme_payment_mode, sh.scheme_comment].filter(Boolean).join(' · '))].filter(Boolean))}</div></div>`;
+}
 PAGES.sales = async v => {
   const q = S.salesQ || {}, d = await api('GET', '/api/sales' + (q.type != null ? '?type=' + encodeURIComponent(q.type) : ''));
   v.innerHTML = `<p class="note">Every new case from the platform, sorted by client type — one list per team (these replace the WhatsApp groups). Live.</p>
@@ -613,9 +652,11 @@ ACT.trAllocate = async d => {
 async function caseIntakePanel(id) {
   const el = $('#inPanel'); if (!el) return; let s; try { s = await api('GET', '/api/cases/' + encodeURIComponent(id) + '/intake'); } catch (e) { el.innerHTML = ''; return; }
   S.intake = s; const w = !ro(), open = s.transfers.find(t => ['Requested', 'Allocated'].includes(t.status)), act = (a, l, cls) => `<button class="btn sm ${cls || ''}" data-act="${a}">${E(l)}</button>`;
-  const btns = [can('sales.write') && w && act('inSort', s.client_type ? 'Change client type / SFR' : 'Sort & assign SFR', s.client_type ? '' : 'pri'), can('sales.write') && w && s.intake_status !== 'Active' && s.client_type && act('inActivate', 'Activate case', 'pri'), can('sales.write') && w && s.intake_status === 'Active' && !open && act('inTransfer', 'Request transfer vehicle', 'pri')].filter(Boolean).join('');
+  const btns = [(can('intake.write') || can('sales.write')) && w && s.sheet && act('callEdit', 'Amend call sheet'), can('sales.write') && w && act('inSort', s.client_type ? 'Change client type / SFR' : 'Sort & assign SFR', s.client_type ? '' : 'pri'), can('sales.write') && w && s.intake_status !== 'Active' && s.client_type && act('inActivate', 'Activate case', 'pri'), can('sales.write') && w && s.intake_status === 'Active' && !open && act('inTransfer', 'Request transfer vehicle', 'pri')].filter(Boolean).join('');
   el.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="bar" style="margin-bottom:6px"><h3 style="margin:0">Intake & sales</h3>${badge(s.intake_status === 'Active' ? 'Active' : s.intake_status === 'Assigned' ? 'Assigned' : 'New')}<span class="note">${E(s.client_label)}</span><span class="sp"></span>${btns}</div>
+   ${s.fs_unverified ? '<div class="iss warn">The FS number on the call sheet was not found in the contract system. Check it with the family.</div>' : ''}
    ${kv([['Caller', E([s.caller.name, s.caller.relation].filter(Boolean).join(' · ')) + (s.caller.phone ? ` · <a href="tel:${E(s.caller.phone)}">${E(s.caller.phone)}</a>` : '')], s.address && ['Address / directions', E(s.address)], ['Funeral representative (SFR)', E(s.sfr ? s.sfr.name : '— not assigned')], ['Sorted by', E(s.sales_by || '—')], ['Activated', s.activated_at ? fdt(s.activated_at) + ' by ' + E(s.activated_by) : '—']].filter(Boolean))}
+   <details ${s.intake_status === 'Active' ? '' : 'open'}><summary style="cursor:pointer;margin-top:8px"><b>Call sheet</b> <span class="note">(attendance by telephonist)</span></summary>${sheetView(s)}</details>
    <h4 style="margin:10px 0 4px">Transfer to the morgue</h4>${tbl([['Requested', t => fdt(t.requested_at) + ' · ' + E(t.requested_by)], ['From → to', t => E(t.from_name) + ' → ' + E(t.to_name)], ['Wanted', t => fdt(t.wanted_at)], ['Status', t => E(t.status)], ['Team', t => t.run ? runLink(t.run.id) + ' · ' + E(t.run.vehicle_id) + '<div class="small">' + t.run.team.map(x => E(x.name) + (x.ack_at ? ' ✓' : ' (not yet acknowledged)')).join(', ') + '</div>' : '—'], ['Team time-in / out at the place', t => t.run ? (t.run.time_in ? hm(t.run.time_in) : 'expected ' + hm(t.run.expected_at)) + ' / ' + (t.run.time_out ? hm(t.run.time_out) : '—') : '—']], s.transfers, { empty: 'No transfer requested yet.' })}
    <h4 style="margin:10px 0 4px">SFR at the place of death</h4>${tbl([['SFR', 'name'], ['Time-in', v => fdt(v.time_in) + (v.in_dist_m != null && v.in_dist_m > 1000 ? ' <span class="b bad">' + (v.in_dist_m / 1000).toFixed(1) + ' km away</span>' : '')], ['Time-out', v => v.time_out ? fdt(v.time_out) : '—']], s.visits, { empty: 'The SFR has not recorded a time-in yet.' })}</div>`;
 }

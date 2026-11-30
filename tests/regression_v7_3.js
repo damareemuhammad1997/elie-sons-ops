@@ -338,6 +338,25 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: log.join('|') === want, actual: log.join('; ') };
   });
 
+
+  await test('V73-29', 'Call sheet (attendance by telephonist): full form, checks, FS number look-up, amendments with a reason, sensitive fields hidden', async () => {
+    const pf = await E('platform'), sales = await E('sales'), log = [], code = p => p.then(() => 'ok', e => e.code);
+    const base = { branch_id: 'B1', shift: 'Day', call_at: iso(Date.now() - 10 * 60e3), coordinator: 'sales', coordinator_at: '10:51', deceased: 'V73 sheet (synthetic)', maiden_name: 'Doe', nic: 'A0101601234567', dod: ymd(Date.now()), cause: 'Natural', deceased_address: 'Solferino', contact_name: 'Mrs V73', tel1: '5782 3844', tel2: '698 6098', contact_address: 'Solferino', relationship: 'Extended family', place_kind: 'Residence', place_detail: 'Upstairs flat', loc_deceased: 'RES-VAC', doctor_kind: 'Elie & Sons doctor', doctor_name: 'Dr V73', scheme_payment_mode: 'Cash' };
+    log.push('bad NIC ' + await code(pf('POST', '/api/intake', Object.assign({}, base, { nic: '12345' }))), 'bad phone ' + await code(pf('POST', '/api/intake', Object.assign({}, base, { tel1: 'call me' }))), 'no contact ' + await code(pf('POST', '/api/intake', Object.assign({}, base, { contact_name: '' }))));
+    const fs = await pf('GET', '/api/intake/scheme/CT-88231'); log.push('FS look-up ' + fs.found + ' ' + fs.plan);
+    const r = await pf('POST', '/api/intake', Object.assign({}, base, { fs_number: 'CT-88231', scheme_plan: fs.plan })), c0 = DB().one('SELECT * FROM cases WHERE id=?', r.id);
+    log.push('scheme client ' + c0.client_type + ' contract ' + c0.contract_no, 'contact ' + c0.contact);
+    const unknown = await pf('POST', '/api/intake', Object.assign({}, base, { fs_number: 'FS-NOPE' })); log.push('unknown FS accepted ' + !!unknown.id + ' flagged ' + (await sales('GET', '/api/cases/' + unknown.id + '/intake')).fs_unverified);
+    await sales('POST', '/api/cases/' + r.id + '/sort', { client_type: 'Scheme', sfr_id: 'E13' });
+    log.push('amend without reason ' + await code(pf('PATCH', '/api/cases/' + r.id + '/call', { tel1: '5999 0000' })));
+    const a = await pf('PATCH', '/api/cases/' + r.id + '/call', { tel1: '5999 0000', contact_address: 'Rose-Hill', reason: 'Family gave a new number' });
+    const c1 = DB().one('SELECT * FROM cases WHERE id=?', r.id), hist = DB().one("SELECT * FROM audit_log WHERE ref=? AND action='Call sheet amended'", r.id);
+    log.push('changed ' + a.changed.join('+'), 'phone now ' + c1.caller_phone, 'history ' + !!(hist && hist.reason === 'Family gave a new number'), 'SFR told ' + (notes('Case details changed — ' + r.id).length > 0), 'contract kept ' + c1.contract_no);
+    const fleetView = await (await E('fleet'))('GET', '/api/cases/' + r.id + '/intake'); log.push('fleet sees cause ' + fleetView.sheet.cause + ' tel ' + fleetView.sheet.tel1);
+    const want = 'bad NIC NIC|bad phone PHONE|no contact CONTACT_REQUIRED|FS look-up true Family Plan Gold|scheme client Scheme contract CT-88231|contact Mrs V73 · 5782 3844 · 698 6098|unknown FS accepted true flagged true|amend without reason REQUIRED|changed tel 1+address of contact|phone now 5999 0000|history true|SFR told true|contract kept CT-88231|fleet sees cause (restricted) tel (restricted)';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

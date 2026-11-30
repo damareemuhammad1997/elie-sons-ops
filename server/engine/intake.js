@@ -21,6 +21,29 @@ const empName = id => id ? ((D.one('SELECT name FROM employees WHERE id=?', id) 
 const when = ms => ms ? localIso(ms).replace('T', ' ') : '';
 const getCase = id => { const c = D.one('SELECT * FROM cases WHERE id=?', id); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found'); return c; };
 
+/* The telephonist's call sheet ("Attendance by telephonist" form), kept field by field and editable afterwards with a reason. */
+const SHEET_OPTIONS = { shift: ['Day', 'Night'], relationship: ['Spouse', 'Parent', 'Child', 'Extended family', 'Own'], cause: ['Natural', 'Illness', 'Epidemics', 'Unnatural'], place_kind: ['Residence', 'Hospital', 'Clinic', 'Home of rest'], doctor_kind: ['Family doctor', 'Elie & Sons doctor'], scheme_payment_mode: ['Standing order', 'Cash'] };
+const SHEET_TEXT = { telephonist: 120, coordinator: 120, coordinator_at: 5, maiden_name: 120, nic: 14, deceased_address: 300, contact_name: 120, tel1: 20, tel2: 20, contact_address: 300, place_detail: 200, doctor_name: 120, fs_number: 40, scheme_entry: 10, scheme_plan: 80, scheme_effective: 10, scheme_arrears: 20, scheme_next_payment: 10, scheme_comment: 500 };
+function sheetFrom(b, prev, ctx) {
+  const sh = Object.assign({}, prev || {});
+  if (b.caller_name && !b.contact_name) b.contact_name = b.caller_name; if (b.caller_phone && !b.tel1) b.tel1 = b.caller_phone; if (b.caller_relation && !b.relationship) { const w = String(b.caller_relation).toLowerCase(); b.relationship = /son|daughter|child/.test(w) ? 'Child' : /wife|husband|spouse/.test(w) ? 'Spouse' : /mother|father|parent/.test(w) ? 'Parent' : /own|self/.test(w) ? 'Own' : 'Extended family'; }
+  for (const [k, n] of Object.entries(SHEET_TEXT)) if (k in b) sh[k] = b[k] == null || b[k] === '' ? null : String(b[k]).trim().slice(0, n);
+  for (const [k, list] of Object.entries(SHEET_OPTIONS)) if (k in b) { if (b[k] && !list.includes(b[k])) throw new AppError(400, 'INVALID', 'Choose a valid value for ' + k.replace(/_/g, ' ') + '.'); sh[k] = b[k] || null; }
+  if ('call_at' in b || !sh.call_at) sh.call_at = b.call_at ? parseTime(b.call_at, 'date and time of the call') : (sh.call_at || ctx.now);
+  if (sh.call_at > ctx.now + 5 * MIN) throw new AppError(400, 'FUTURE_DATE', 'The time of the call is in the future.');
+  if (!sh.shift) { const h = +localIso(sh.call_at).slice(11, 13); sh.shift = h >= 6 && h < 18 ? 'Day' : 'Night'; }
+  if (!sh.telephonist) sh.telephonist = ctx.user.username;
+  if (sh.nic) { sh.nic = sh.nic.toUpperCase().replace(/\s/g, ''); if (!/^[A-Z][0-9A-Z]{13}$/.test(sh.nic)) throw new AppError(400, 'NIC', 'The NIC number must have 14 characters and start with a letter (e.g. A0101601234567).'); }
+  for (const k of ['tel1', 'tel2']) if (sh[k] && !/^\+?[\d\s-]{7,16}$/.test(sh[k])) throw new AppError(400, 'PHONE', 'Check the phone number ' + (k === 'tel1' ? '1' : '2') + ' (digits only, e.g. 5782 3844).');
+  if (sh.coordinator_at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(sh.coordinator_at)) throw new AppError(400, 'TIME', 'Time the coordinator was informed: use HH:MM.');
+  for (const k of ['scheme_entry', 'scheme_effective', 'scheme_next_payment']) if (sh[k] && !/^\d{4}-\d{2}-\d{2}$/.test(sh[k])) throw new AppError(400, 'DATE', 'Use a valid date for ' + k.replace('scheme_', 'the scheme ').replace('_', ' ') + '.');
+  return sh;
+}
+/** Columns of the case that the call sheet feeds (contact, caller, address, contract). */
+function sheetColumns(sh) {
+  const contract = sh.fs_number && D.one('SELECT no FROM contracts WHERE no=?', sh.fs_number);
+  return { caller_name: sh.contact_name || null, caller_phone: sh.tel1 || null, caller_relation: sh.relationship || null, contact: [sh.contact_name, sh.tel1, sh.tel2].filter(Boolean).join(' · ') || null, death_address: sh.deceased_address || sh.place_detail || null, contract_no: contract ? contract.no : null, contractual: contract ? 1 : 0 };
+}
 /** Coordinates from "lat, lng" or a pasted Google Maps link (…@-20.16,57.50… or …?q=-20.16,57.50…). */
 function coords(text) {
   const m = /(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/.exec(String(text || '')); if (!m) return null;
@@ -31,7 +54,8 @@ function createCall(ctx, b) {
   return D.tx(() => {
     const branch = D.one('SELECT * FROM branches WHERE id=?', str(b.branch_id, 'Branch')); if (!branch) throw new AppError(400, 'BRANCH', 'Unknown branch');
     ctx.scope(branch.id, branch.entity_id, 'this branch');
-    const notDead = !!b.not_yet_deceased, type = b.client_type ? String(b.client_type) : notDead ? 'Not yet deceased' : null;
+    const sheet = sheetFrom(b, null, ctx); if (!sheet.contact_name || !sheet.tel1) throw new AppError(400, 'CONTACT_REQUIRED', 'Enter the contact person and telephone 1.');
+    const notDead = !!b.not_yet_deceased, type = sheet.fs_number ? 'Scheme' : b.client_type ? String(b.client_type) : notDead ? 'Not yet deceased' : null;
     if (type && !CLIENT_TYPES.includes(type)) throw new AppError(400, 'CLIENT_TYPE', 'Unknown client type');
     let place = b.loc_deceased || null;
     if (!place && (b.new_place_name || b.new_place_map)) { // a home or other address not yet in the list: create it from a map link or coordinates
@@ -41,17 +65,44 @@ function createCall(ctx, b) {
     }
     if (place && !loc(place)) throw new AppError(400, 'INVALID_REFERENCE', 'Unknown place of death.');
     if (!notDead && b.dod && String(b.dod) > require('../util').ymd(Date.now())) throw new AppError(400, 'DOD_FUTURE', 'The date of death cannot be in the future.');
-    if (b.contract_no && !D.one('SELECT no FROM contracts WHERE no=?', String(b.contract_no))) throw new AppError(400, 'CONTRACT_NOT_FOUND', 'Contract ' + b.contract_no + ' was not found in the contract system.');
-    const now = ctx.now, id = D.nextNo('case:' + require('../util').ymd(now).slice(0, 4), 'FC-' + require('../util').ymd(now).slice(0, 4) + '-', 4);
-    D.insert('cases', { id, contract_no: b.contract_no || null, contractual: b.contract_no ? 1 : 0, deceased: str(b.deceased, notDead ? 'Name of the person' : 'Name of deceased', { max: 200 }), internal_ref: 'DID-' + require('crypto').randomBytes(4).toString('hex').toUpperCase(),
-      dod: notDead ? null : (b.dod || null), registered: now, contact: [b.caller_name, b.caller_phone].filter(Boolean).join(' · ') || null, coordinator_id: null, branch_id: branch.id, entity_id: branch.entity_id, service_type: b.service_type || 'To be confirmed',
+    if (b.contract_no && !sheet.fs_number) sheet.fs_number = String(b.contract_no).slice(0, 40);
+    const cols = sheetColumns(sheet), now = ctx.now, id = D.nextNo('case:' + require('../util').ymd(now).slice(0, 4), 'FC-' + require('../util').ymd(now).slice(0, 4) + '-', 4);
+    D.insert('cases', { id, contract_no: cols.contract_no, contractual: cols.contractual, deceased: notDead && !String(b.deceased || '').trim() ? 'Not yet deceased (name to confirm)' : str(b.deceased, 'Name of deceased', { max: 200 }), internal_ref: 'DID-' + require('crypto').randomBytes(4).toString('hex').toUpperCase(),
+      dod: notDead ? null : (b.dod || null), registered: now, contact: cols.contact, coordinator_id: null, branch_id: branch.id, entity_id: branch.entity_id, service_type: b.service_type || 'To be confirmed',
       loc_deceased: place, funeral_home: null, ceremony: null, cemetery: null, funeral_at: null, instructions: b.notes ? String(b.notes).slice(0, 2000) : null, status: 'Registered', template_id: null, budget: null, created_by: ctx.user.username,
-      client_type: type, intake_status: 'New', caller_name: str(b.caller_name, 'Caller name', { max: 120 }), caller_phone: str(b.caller_phone, 'Caller phone', { max: 40 }), caller_relation: b.caller_relation ? String(b.caller_relation).slice(0, 60) : null, death_address: b.address ? String(b.address).slice(0, 300) : null });
+      client_type: type, intake_status: 'New', caller_name: cols.caller_name, caller_phone: cols.caller_phone, caller_relation: cols.caller_relation, death_address: b.address ? String(b.address).slice(0, 300) : cols.death_address, call_sheet: JSON.stringify(sheet) });
     D.audit(ctx, 'Funeral case', id, 'Call registered (platform)', null, { client_type: type, place, branch: branch.id });
-    N.notify({ role: 'Sales Officer', title: 'New case from the platform — ' + id, body: (type ? TYPE_LABEL[type] + ' · ' : 'To sort · ') + (loc(place) ? loc(place).name : (b.address || 'place to confirm')) + ' · caller ' + b.caller_name, prio: 'High', link: 'case:' + id, dedupe: 'newcall:' + id });
+    N.notify({ role: 'Sales Officer', title: 'New case from the platform — ' + id, body: (type ? TYPE_LABEL[type] + ' · ' : 'To sort · ') + (loc(place) ? loc(place).name : (b.address || 'place to confirm')) + ' · contact ' + sheet.contact_name + (sheet.fs_number && !cols.contract_no ? ' · FS number ' + sheet.fs_number + ' not found in the contract system' : ''), prio: 'High', link: 'case:' + id, dedupe: 'newcall:' + id });
     sse.change('case', id); return { id };
   });
 }
+/** Correct or complete the call sheet after the call (new information from the family). Every change needs a reason and is kept in the history. */
+const SHEET_LABEL = { call_at: 'time of call', shift: 'day/night', telephonist: 'telephonist', coordinator: 'coordinator', coordinator_at: 'time coordinator informed', maiden_name: 'maiden name', nic: 'NIC', deceased_address: 'address of deceased', contact_name: 'contact person', tel1: 'tel 1', tel2: 'tel 2', contact_address: 'address of contact', relationship: 'relationship', cause: 'cause of death', place_kind: 'place of death (type)', place_detail: 'place of death (details)', doctor_kind: 'doctor', doctor_name: 'doctor name', fs_number: 'FS number', scheme_entry: 'scheme date of entry', scheme_plan: 'plan', scheme_effective: 'effective date', scheme_arrears: 'arrears', scheme_next_payment: 'next payment', scheme_payment_mode: 'payment mode', scheme_comment: 'scheme comment' };
+function updateCall(ctx, caseId, b) {
+  return D.tx(() => {
+    const c = getCase(caseId); ctx.scope(c.branch_id, c.entity_id);
+    if (['Closed', 'Cancelled'].includes(c.status)) throw new AppError(409, 'CASE_CLOSED', 'This case is ' + c.status.toLowerCase() + '.');
+    const reason = str(b.reason, 'Reason for the change', { max: 300 }), prev = D.J(c.call_sheet, {}), sheet = sheetFrom(Object.assign({}, b), prev, ctx), ch = Object.assign({ call_sheet: JSON.stringify(sheet) }, sheetColumns(sheet));
+    if (!sheet.contact_name || !sheet.tel1) throw new AppError(400, 'CONTACT_REQUIRED', 'The contact person and telephone 1 cannot be empty.');
+    if (!sheet.fs_number && c.contract_no) { ch.contract_no = c.contract_no; ch.contractual = 1; } // a contract set by Sales stays unless the FS number is changed
+    if ('deceased' in b && b.deceased !== c.deceased) ch.deceased = str(b.deceased, 'Name of deceased', { max: 200 });
+    if ('dod' in b && (b.dod || null) !== (c.dod || null)) { if (b.dod && b.dod > require('../util').ymd(Date.now())) throw new AppError(400, 'DOD_FUTURE', 'The date of death cannot be in the future.'); ch.dod = b.dod || null; }
+    if (b.loc_deceased && b.loc_deceased !== c.loc_deceased) { if (!loc(b.loc_deceased)) throw new AppError(400, 'INVALID_REFERENCE', 'Unknown place of death.'); ch.loc_deceased = b.loc_deceased; }
+    if (sheet.fs_number && c.client_type !== 'Scheme' && c.intake_status === 'New') ch.client_type = 'Scheme';
+    const changed = Object.keys(SHEET_LABEL).filter(k => String(prev[k] == null ? '' : prev[k]) !== String(sheet[k] == null ? '' : sheet[k])).concat(['deceased', 'dod', 'loc_deceased'].filter(k => k in ch));
+    if (!changed.length) return { ok: true, changed: [] };
+    const mask = (o, k) => k === 'cause' || k === 'deceased' || k === 'nic' ? '(restricted)' : o[k];
+    D.update('cases', caseId, ch);
+    D.audit(ctx, 'Funeral case', caseId, 'Call sheet amended', Object.fromEntries(changed.map(k => [SHEET_LABEL[k] || k, mask(Object.assign({}, prev, c), k)])), Object.fromEntries(changed.map(k => [SHEET_LABEL[k] || k, mask(Object.assign({}, sheet, ch), k)])), reason);
+    const what = changed.map(k => SHEET_LABEL[k] || k.replace('loc_deceased', 'place of death').replace('dod', 'date of death')).join(', ');
+    if (c.sales_by) N.notify({ userId: c.sales_by, title: 'Call sheet updated — ' + caseId, body: what + ' · ' + reason, link: 'case:' + caseId, dedupe: 'cs:' + caseId + ':' + ctx.now });
+    if (c.sfr_id && changed.some(k => ['contact_name', 'tel1', 'tel2', 'contact_address', 'deceased_address', 'place_detail', 'loc_deceased'].includes(k))) notifyEmp(c.sfr_id, 'Case details changed — ' + caseId, what, 'case:' + caseId);
+    sse.change('case', caseId); return { ok: true, changed: changed.map(k => SHEET_LABEL[k] || k) };
+  });
+}
+/** Funeral scheme details from the contract system for an FS number (fills the "funeral scheme members" part of the sheet). */
+function lookupScheme(no) { const c = D.one('SELECT * FROM contracts WHERE no=?', String(no || '')); return c ? { found: true, no: c.no, plan: c.scheme, status: c.status, holder: c.holder, beneficiaries: D.J(c.beneficiaries, []) } : { found: false }; }
+function options() { return Object.assign({}, SHEET_OPTIONS, { plans: D.all('SELECT DISTINCT scheme FROM contracts WHERE scheme IS NOT NULL ORDER BY scheme').map(x => x.scheme), coordinators: D.all("SELECT u.username, e.name FROM users u LEFT JOIN employees e ON e.id=u.employee_id WHERE u.active=1 AND u.role IN ('Sales Officer','Funeral Coordinator','Operations Manager','Planning Officer') ORDER BY u.username").map(x => x.name || x.username) }); }
 /* ---------- 2. Sales Operation sorts the case and assigns the SFR ---------- */
 function sortCase(ctx, caseId, b) {
   return D.tx(() => {
@@ -186,7 +237,7 @@ function summary(caseId) {
   });
   return { client_type: c.client_type, client_label: TYPE_LABEL[c.client_type] || 'To sort', intake_status: c.intake_status, caller: { name: c.caller_name, phone: c.caller_phone, relation: c.caller_relation }, address: c.death_address,
     sfr: c.sfr_id ? { id: c.sfr_id, name: empName(c.sfr_id) } : null, sales_by: c.sales_by ? (D.one('SELECT username FROM users WHERE id=?', c.sales_by) || {}).username : null, activated_at: c.activated_at, activated_by: c.activated_by,
-    transfers, visits: D.all('SELECT v.*, e.name FROM sfr_visits v JOIN employees e ON e.id=v.emp_id WHERE v.case_id=? ORDER BY time_in', caseId) };
+    transfers, visits: D.all('SELECT v.*, e.name FROM sfr_visits v JOIN employees e ON e.id=v.emp_id WHERE v.case_id=? ORDER BY time_in', caseId), sheet: D.J(c.call_sheet, null), deceased: c.deceased, dod: c.dod, loc_deceased: c.loc_deceased, fs_unverified: (() => { const sh = D.J(c.call_sheet, {}); return !!(sh.fs_number && !D.one('SELECT no FROM contracts WHERE no=?', sh.fs_number)); })() };
 }
 /** Sales Operation lists (one per client type, plus the cases still to sort). */
 function salesQueue(ctx, q) {
@@ -204,7 +255,7 @@ function transferQueue(ctx, q) {
 function sfrCases(empId) {
   return D.all("SELECT * FROM cases WHERE sfr_id=? AND status NOT IN ('Closed','Cancelled') AND intake_status IN ('Assigned','Active') ORDER BY registered DESC LIMIT 20", empId).map(c => {
     const s = summary(c.id), p = loc(c.loc_deceased);
-    return { id: c.id, deceased: c.deceased, client: s.client_label, intake_status: c.intake_status, contact: c.contact, caller: s.caller, place: p ? { name: p.name, type: p.type, lat: p.lat, lng: p.lng, address: p.address } : null, address: c.death_address, morgue: (loc(c.funeral_home) || {}).name || null, transfers: s.transfers, visits: s.visits.filter(v => v.emp_id === empId) };
+    const sh = s.sheet || {}; return { id: c.id, deceased: c.deceased, client: s.client_label, intake_status: c.intake_status, contact: c.contact, caller: s.caller, tel2: sh.tel2 || null, contact_address: sh.contact_address || null, deceased_address: sh.deceased_address || null, doctor: [sh.doctor_kind, sh.doctor_name].filter(Boolean).join(' · ') || null, place: p ? { name: p.name, type: p.type, lat: p.lat, lng: p.lng, address: p.address } : null, address: c.death_address, morgue: (loc(c.funeral_home) || {}).name || null, transfers: s.transfers, visits: s.visits.filter(v => v.emp_id === empId) };
   });
 }
-module.exports = { CLIENT_TYPES, ACTIVE_TYPES, TYPE_LABEL, coords, createCall, sortCase, activate, requestTransfer, candidates, allocate, cancelRequest, sfrVisit, summary, salesQueue, transferQueue, sfrCases };
+module.exports = { updateCall, lookupScheme, options, SHEET_OPTIONS, CLIENT_TYPES, ACTIVE_TYPES, TYPE_LABEL, coords, createCall, sortCase, activate, requestTransfer, candidates, allocate, cancelRequest, sfrVisit, summary, salesQueue, transferQueue, sfrCases };
