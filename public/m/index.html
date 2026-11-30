@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10264a">
+<title>Fleet Connect · Elie & Sons</title>
+<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="icon" href="/m/icon-192.png">
+<link rel="apple-touch-icon" href="/m/icon-192.png">
+<link rel="stylesheet" href="/m/app.css">
+</head>
+<body>
+<header class="hd"><b class="brand">Elie &amp; Sons</b><span class="sub">Fleet Connect</span><span class="sp"></span><button id="net" class="net" data-act="queue" aria-label="Synchronisation status">…</button></header>
+<main id="v" tabindex="-1"></main>
+<nav class="tabs" id="tabs" hidden>
+  <a href="#home" data-t="home"><span>⌂</span><b data-i="Home">Home</b></a>
+  <a href="#runs" data-t="runs"><span>⛟</span><b data-i="My runs">My runs</b></a>
+  <a href="#time" data-t="time"><span>◷</span><b data-i="Timesheet">Timesheet</b></a>
+  <a href="#more" data-t="more"><span>☰</span><b data-i="More">More</b></a>
+</nav>
+<div id="sheet" class="sheet" role="dialog" aria-modal="true"><div class="sbox"><div class="shd"><b id="sTitle"></b><button class="btn sm" data-act="closeSheet">✕</button></div><div id="sBody"></div></div></div>
+<div id="toast" class="toast" aria-live="assertive"></div>
+<script src="/shared/common.js"></script>
+<script src="/m/app.js"></script>
+</body>
+</html>

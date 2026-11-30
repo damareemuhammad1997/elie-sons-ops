@@ -1,0 +1,16 @@
+{
+  "name": "elie-sons-fleet-operations",
+  "version": "7.2.0",
+  "description": "Elie & Sons Fleet Operations — funeral fleet ERP and Fleet Connect mobile app (central server, zero external dependencies)",
+  "main": "server/server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --no-warnings server/server.js",
+    "reset": "node --no-warnings server/cli.js reset",
+    "uat": "node --no-warnings tests/uat.js",
+    "backup": "node --no-warnings server/cli.js backup",
+    "restore": "node --no-warnings server/cli.js restore"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}

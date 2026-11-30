@@ -1,0 +1,73 @@
+'use strict';
+/* Elie & Sons Fleet Operations — HTTP server.
+   Environment: APP_ENV (development|test|production), PORT, DATA_DIR, HOST, TRUST_PROXY, MFA_REQUIRED,
+   VAPID_PUBLIC/VAPID_PRIVATE/VAPID_SUBJECT, SMTP_URL. Serve behind HTTPS (required for GPS, camera, push). */
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const D = require('./db');
+const A = require('./auth');
+const { AppError } = require('./util');
+
+const ENV = process.env.APP_ENV || 'development';
+const PUB = path.join(__dirname, '..', 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'geolocation=(self), camera=(self), microphone=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'" };
+
+function start(opts) {
+  opts = opts || {};
+  D.open(opts.dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data', ENV));
+  if (!D.one("SELECT v FROM meta WHERE k='seeded'") && opts.seed !== false) require('./seed').seed({ env: ENV });
+  const { routes } = require('./api');
+  const log = fs.createWriteStream(path.join(D.dataDir, 'access.log'), { flags: 'a' });
+  const hits = new Map();
+  const tlsKey = process.env.TLS_KEY, tlsCert = process.env.TLS_CERT;
+  const handler = async (req, res) => {
+    const t0 = Date.now(), url = new URL(req.url, 'http://x'), ip = (process.env.TRUST_PROXY && req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    req.ip = ip; Object.entries(SEC).forEach(([k, v]) => res.setHeader(k, v));
+    if (ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    const done = (status, body, type, extra) => { res.writeHead(status, Object.assign({ 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {})); res.end(body); log.write(JSON.stringify({ t: new Date().toISOString(), ip, m: req.method, p: url.pathname, s: status, ms: Date.now() - t0 }) + '\n'); };
+    try {
+      if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res, done);
+      // simple rate limit for sign-in
+      if (url.pathname === '/api/auth/login') { const k = ip + '|' + Math.floor(Date.now() / 60000), n = (hits.get(k) || 0) + 1; hits.set(k, n); if (hits.size > 5000) hits.clear(); if (n > (+process.env.LOGIN_RATE_LIMIT || 20)) throw new AppError(429, 'RATE_LIMIT', 'Too many sign-in attempts. Wait a minute.'); }
+      if (url.pathname === '/api/stream') { const tok = url.searchParams.get('token'); const { user } = A.authenticate(tok); return require('./services/sse').add(res, user); }
+      const route = routes.find(r => r.method === req.method && r.re.test(url.pathname));
+      if (!route) throw new AppError(404, 'NOT_FOUND', 'No such endpoint');
+      const params = url.pathname.match(route.re).groups || {};
+      let body = {};
+      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) body = await readJson(req);
+      let ctx = null;
+      if (!route.opts.public) { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const a = A.authenticate(tok); ctx = A.context(a.user, a.session, ip); }
+      const q = Object.fromEntries(url.searchParams);
+      const out = route.fn(ctx, q, body, req, Object.fromEntries(Object.entries(params).map(([k, v]) => [k, decodeURIComponent(v)])));
+      if (out && out.__csv != null) return done(200, '﻿' + out.__csv, 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="' + out.__name.replace(/[^\w.-]/g, '_') + '"' });
+      if (out && out.__file) { const buf = fs.readFileSync(out.__file); return done(200, buf, out.__mime, { 'Content-Disposition': 'inline; filename="' + String(out.__name).replace(/[^\w.-]/g, '_') + '"' }); }
+      done(200, JSON.stringify(out === undefined ? { ok: true } : out));
+    } catch (e) {
+      const err = D.translate(e);
+      if (err instanceof AppError) return done(err.status, JSON.stringify({ error: err.message, code: err.code, details: err.details }));
+      console.error('[error]', req.method, url.pathname, e); done(500, JSON.stringify({ error: 'Internal error. The incident has been logged.', code: 'INTERNAL' }));
+    }
+  };
+  const server = tlsKey && tlsCert ? require('https').createServer({ key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) }, handler) : http.createServer(handler);
+  const port = opts.port != null ? opts.port : +(process.env.PORT || 8080);
+  server.listen(port, opts.host || process.env.HOST || '0.0.0.0', () => { if (!opts.quiet) console.log('Elie & Sons Fleet Operations [' + ENV + '] listening on ' + (tlsKey && tlsCert ? 'https' : 'http') + '://localhost:' + server.address().port + ' — ERP /erp/  ·  mobile /m/'); if (!opts.quiet) { const ips = Object.values(require('os').networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address); ips.forEach(ip => console.log('  On this network: ' + (tlsKey && tlsCert ? 'https' : 'http') + '://' + ip + ':' + server.address().port + '/m/  (mobile app)')); } });
+  if (opts.scheduler !== false) require('./services/scheduler').start(60000);
+  return server;
+}
+function readJson(req) {
+  return new Promise((resolve, reject) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > 15 * 1024 * 1024) { reject(new AppError(413, 'TOO_LARGE', 'Request too large')); req.destroy(); } else ch.push(c); }); req.on('end', () => { if (!n) return resolve({}); try { resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch (e) { reject(new AppError(400, 'INVALID_JSON', 'Invalid JSON body')); } }); req.on('error', reject); });
+}
+function serveStatic(p, res, done) {
+  if (p === '/' || p === '') return done(302, '', 'text/plain', { Location: '/erp/' });
+  if (p === '/m') return done(302, '', 'text/plain', { Location: '/m/' }); if (p === '/erp') return done(302, '', 'text/plain', { Location: '/erp/' });
+  let f = path.normalize(path.join(PUB, decodeURIComponent(p)));
+  if (!f.startsWith(PUB)) return done(403, 'Forbidden', 'text/plain');
+  if (fs.existsSync(f) && fs.statSync(f).isDirectory()) f = path.join(f, 'index.html');
+  if (!fs.existsSync(f)) return done(404, 'Not found', 'text/plain');
+  const ext = path.extname(f), extra = { 'Cache-Control': /sw\.js$/.test(f) ? 'no-cache' : 'no-cache' };
+  if (/\/m\/sw\.js$/.test(f)) extra['Service-Worker-Allowed'] = '/m/';
+  done(200, fs.readFileSync(f), TYPES[ext] || 'application/octet-stream', extra);
+}
+module.exports = { start };
+if (require.main === module) start();

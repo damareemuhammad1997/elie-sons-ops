@@ -1,0 +1,515 @@
+/* Elie & Sons Fleet Operations — ERP client (core, dashboard, funeral operations, planning).
+   Every screen reads from and writes to the central server API. No business rule is decided here:
+   the server validates, enforces permissions and returns the reason when something is refused. */
+'use strict';
+const E = ES.esc, T = ES.T, fd = ES.fd, fdt = ES.fdt, hm = ES.hm, rs = ES.rs, n1 = ES.n1;
+const S = { token: null, me: null, ref: null, page: null, arg: null, stale: false };
+try { S.token = sessionStorage.getItem('es-erp-token'); } catch (e) { }
+const api = ES.makeApi(() => S.token, () => signedOut('Your session has ended. Please sign in again.'));
+// ERP element lookup: never returns an element of the embedded Fleet Connect phone (.mroot), which shares some ids
+const $ = s => { for (const el of document.querySelectorAll(s)) if (!el.closest('.mroot')) return el; return null; };
+const PAGES = {}, ACT = {};
+const can = p => !!S.me && p.split('|').some(x => S.me.perms.includes(x));
+const ro = () => S.me && S.me.readOnly;
+
+/* ---------- navigation (8 role-based groups) ---------- */
+const NAV = {
+  dashboard: { t: 'Dashboard', pages: [['home', 'Dashboard', 'dashboard.read']] },
+  operations: { t: 'Funeral Operations', pages: [['board', 'Dispatch board', 'case.read'], ['cases', 'Funeral cases', 'case.read'], ['wizard', 'Create funeral operation', 'case.write'], ['runs', 'Vehicle runs', 'case.read'], ['sync', 'Mobile sync exceptions', 'dispatch|audit.read']] },
+  planning: { t: 'Resource Planning', pages: [['calendar', 'Resource calendar', 'case.read'], ['tracking', 'Live tracking', 'tracking.read']] },
+  fleet: { t: 'Fleet Management', pages: [['vehicles', 'Vehicles', 'fleet.read'], ['compliance', 'Compliance', 'fleet.read'], ['maintenance', 'Maintenance', 'fleet.read'], ['energy', 'Fuel & electricity', 'fleet.read'], ['odometer', 'Odometer review', 'fleet.read'], ['incidents', 'Incidents', 'fleet.read'], ['tracking', 'Live tracking', 'tracking.read']] },
+  staff: { t: 'Staff & Attendance', pages: [['employees', 'Employees', 'staff.read'], ['timesheets', 'Timesheets', 'staff.read'], ['schedules', 'Schedules', 'staff.read'], ['payroll', 'Payroll exports', 'payroll.export|audit.read']] },
+  finance: { t: 'Costing & Finance', pages: [['costs', 'Costs', 'cost.read'], ['reconciliation', 'Monthly reconciliation', 'cost.read'], ['expenses', 'Expenses', 'finance.read|expense.approve|audit.read'], ['exports', 'Exports & integrations', 'accounting.export|payroll.export|audit.read'], ['financing', 'Leasing & financing', 'finance.read'], ['budgets', 'Budgets', 'finance.read'], ['periods', 'Period close', 'finance.read']] },
+  reports: { t: 'Reports', pages: [['reports', 'Reports', 'reports.read']] },
+  settings: { t: 'Settings', pages: [['users', 'Users & devices', 'users.admin'], ['payrules', 'Pay rules & holidays', 'settings.admin'], ['docs', 'Mandatory documents', 'settings.admin'], ['templates', 'Templates', 'settings.admin'], ['locations', 'Locations', 'settings.admin'], ['notiflog', 'Notification log', 'audit.read'], ['audit', 'Audit trail', 'audit.read'], ['system', 'System', 'settings.admin|audit.read|backup.admin']] }
+};
+const groupPages = g => (NAV[g] ? NAV[g].pages : []).filter(p => can(p[2]));
+function go(h) { if (location.hash === h) render(); else location.hash = h; }
+function parseHash() { const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); return { g: p[0] || '', p: p[1] || '', arg: p.slice(2).join('/') || '' }; }
+
+async function render() {
+  if (!S.me) return;
+  let { g, p, arg } = parseHash();
+  const groups = S.me.nav.filter(x => groupPages(x).length);
+  if (!groups.includes(g)) g = groups[0];
+  const pages = groupPages(g); if (!pages.find(x => x[0] === p)) p = pages[0][0];
+  $('#nav').innerHTML = groups.map(x => `<a href="#/${x}/${groupPages(x)[0][0]}" class="${x === g ? 'on' : ''}">${E(T(NAV[x].t))}</a>`).join('');
+  $('#subnav').innerHTML = pages.length > 1 ? pages.map(x => `<a href="#/${g}/${x[0]}" class="${x[0] === p ? 'on' : ''}">${E(T(x[1]))}</a>`).join('') : '';
+  $('#subnav').hidden = pages.length < 2;
+  const title = (pages.find(x => x[0] === p) || [, ''])[1];
+  $('#title').textContent = T(title); document.title = T(title) + ' · Elie & Sons Fleet';
+  $('#side').classList.remove('open');
+  S.page = p; S.group = g; S.arg = arg; S.stale = false;
+  const v = $('#view'), fn = PAGES[p];
+  if (!fn) { v.innerHTML = '<p class="muted">Not available.</p>'; return; }
+  const sy = window.scrollY, seq = S.seq = (S.seq || 0) + 1;
+  try { await fn(v, arg); if (S.keepScroll) { window.scrollTo(0, sy); S.keepScroll = false; } }
+  catch (e) { v.innerHTML = `<div class="iss block">${E(e.message)}</div>`; }
+  // a slower, older render finishing after a newer one must not leave stale content on screen
+  if (seq < (S.lastDone || 0)) return render(); S.lastDone = seq;
+}
+function refresh() { S.keepScroll = true; render(); }
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
+
+/* ---------- UI helpers ---------- */
+function toast(msg, bad) { const d = document.createElement('div'); d.textContent = msg; if (bad) d.className = 'bad'; $('#toast').appendChild(d); setTimeout(() => d.remove(), bad ? 9000 : 4000); }
+function errText(e) { let m = e.message || String(e); const d = e.details; if (d && d.issues) m += ' ' + d.issues.map(i => i.blocks ? i.run + ': ' + i.blocks.map(b => b.msg).join(' ') : (i.msg || '')).join(' '); return m; }
+function fail(e) { toast(errText(e), true); }
+const BADGE = { ok: ['Approved', 'Closed', 'Valid', 'Satisfactory', 'Verified', 'Completed', 'Posted', 'HR approved', 'Paid', 'Active', 'OK', 'Final', 'Approved actual', 'Synchronised', 'Resolved', 'Cleared', 'Settled', 'Settled early', 'Exported to Accounting', 'Exported'], info: ['Planned', 'Assigned', 'Confirmed', 'Dispatched', 'Committed', 'Draft', 'Submitted', 'Generated', 'Supervisor approved', 'Scheduled', 'Requested', 'Not yet in force', 'Due soon', 'Budgeted'], act: ['In Progress', 'In progress', 'On run', 'GPS live'], warn: ['Awaiting Acknowledgement', 'Pending Approval', 'Pending', 'Unverified', 'Provisional actual', 'Open', 'Due', 'Sent — awaiting confirmation', 'Returned for Amendment', 'Retry', 'Correction requested', 'Partially paid', 'GPS stale', 'Manual confirmation', 'Defect', 'Defects (non-critical)', 'Reopened'], bad: ['Suspended', 'Rejected', 'Expired', 'Missing', 'Critical', 'Critical defect', 'Overdue', 'Cancelled', 'Rejected by receiving system', 'Unavailable', 'Locked', 'Blocked'] };
+function badge(s) { if (s == null || s === '') return ''; s = String(s); let c = ''; for (const k in BADGE) if (BADGE[k].includes(s) || (k === 'ok' && /^Posted/.test(s))) c = k; return `<span class="b ${c}">${E(T(s))}</span>`; }
+function issues(list) { if (!list || !list.length) return '<div class="iss ok">All mandatory controls passed.</div>'; return list.map(i => `<div class="iss ${i.level === 'block' ? 'block' : 'warn'}"><b>${i.level === 'block' ? 'Blocked' : 'Warning'}</b> · ${E(i.msg)}</div>`).join(''); }
+function kv(pairs) { return '<dl class="kv">' + pairs.filter(Boolean).map(([k, v]) => `<dt>${E(k)}</dt><dd>${v == null || v === '' ? '—' : v}</dd>`).join('') + '</dl>'; }
+/** table: cols = [[label, row => html | key, 'r' for numbers]], opts.go = row => hash */
+function tbl(cols, rows, opts) {
+  opts = opts || {}; if (!rows || !rows.length) return `<p class="muted">${E(opts.empty || 'No records.')}</p>`;
+  const cell = (c, r) => typeof c[1] === 'function' ? c[1](r) : E(r[c[1]] == null ? '—' : r[c[1]]);
+  return `<div class="tw"><table><thead><tr>${cols.map(c => `<th class="${c[2] || ''}">${E(T(c[0]))}</th>`).join('')}</tr></thead><tbody>${rows.map(r => { const h = opts.go && opts.go(r); return `<tr${h ? ` class="ck" data-go="${E(h)}"` : ''}>${cols.map(c => `<td class="${c[2] || ''}">${cell(c, r)}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>`;
+}
+function genericTable(rows, link) {
+  if (!rows || !rows.length) return '<p class="muted">No records.</p>';
+  const keys = Object.keys(rows[0]).filter(k => typeof rows[0][k] !== 'object' || rows[0][k] === null);
+  return tbl(keys.map(k => [k.replace(/_/g, ' '), r => fmtVal(k, r[k]), typeof rows[0][k] === 'number' && !/_at$|^at$|start|end|due/.test(k) ? 'r' : '']), rows, { go: link });
+}
+function fmtVal(k, v) { if (v == null) return '—'; if (typeof v === 'number' && v > 1e12 && v < 3e12) return fdt(v); if (typeof v === 'number') return /amount|total|cost|gross|net|vat|rs|value|cash|principal|payment|interest|balance|fee|energy|labour|vehicle|planned|actual|variance|expenses|rentals|arrears|credit|charges|waived|quoted/i.test(k) ? rs(v) : n1(v); if (typeof v === 'boolean') return v ? 'Yes' : 'No'; if (Array.isArray(v)) return E(v.join('; ')); if (/status|state/i.test(k)) return badge(v); return E(v); }
+const opt = (v, l, sel) => `<option value="${E(v)}"${String(sel) === String(v) ? ' selected' : ''}>${E(l == null ? v : l)}</option>`;
+/** form fields: {k, l, t: text|number|date|datetime|select|textarea|check|file|time|password, o: [[v,l]], v, req, w:'w2'|'w3', help} */
+function fields(list) {
+  return '<div class="fg">' + list.filter(Boolean).map(f => {
+    const v = f.v == null ? '' : f.v, req = f.req ? ' required' : '', cls = f.w || '';
+    let inp;
+    if (f.t === 'select') inp = `<select name="${f.k}"${req}>${f.blank !== false ? '<option value="">—</option>' : ''}${(f.o || []).map(o => Array.isArray(o) ? opt(o[0], o[1], v) : opt(o, o, v)).join('')}</select>`;
+    else if (f.t === 'textarea') inp = `<textarea name="${f.k}"${req}>${E(v)}</textarea>`;
+    else if (f.t === 'check') return `<label class="f ${cls}" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="${f.k}"${v ? ' checked' : ''}> ${E(f.l)}</label>`;
+    else if (f.t === 'file') inp = `<input type="file" name="${f.k}" accept="image/*,application/pdf"${req}>`;
+    else if (f.t === 'html') return `<div class="${cls || 'w3'}">${f.html}</div>`;
+    else inp = `<input name="${f.k}" type="${{ datetime: 'datetime-local', number: 'number' }[f.t] || f.t || 'text'}" value="${E(v)}"${f.t === 'number' ? ' step="any"' : ''}${req}>`;
+    return `<label class="f ${cls}">${E(f.l)}${f.req ? ' *' : ''}${inp}${f.help ? `<span class="note">${E(f.help)}</span>` : ''}</label>`;
+  }).join('') + '</div>';
+}
+function readForm(root) {
+  const o = {}; root.querySelectorAll('[name]').forEach(el => { if (el.type === 'checkbox') o[el.name] = el.checked; else if (el.type === 'file') o[el.name] = el.files[0] || null; else if (el.type === 'datetime-local') o[el.name] = el.value || null; else o[el.name] = el.value; }); return o;
+}
+function openModal(title, html) { $('#mTitle').textContent = title; $('#mBody').innerHTML = html; $('#modal').classList.add('on'); const f = $('#mBody').querySelector('input,select,textarea'); if (f) f.focus(); }
+function closeModal() { $('#modal').classList.remove('on'); $('#mBody').innerHTML = ''; if (S.stale) refresh(); }
+ACT.closeModal = closeModal;
+/** Ask for input, submit to server, show refusal reasons inline; refresh on success. */
+function ask(title, list, label, fn, opts) {
+  opts = opts || {};
+  openModal(title, `<form id="askF">${opts.intro || ''}${fields(list)}<p class="err" id="askErr"></p><div class="bar"><button class="btn pri" type="submit">${E(label || 'Save')}</button><button class="btn" type="button" data-act="closeModal">${T('Cancel')}</button></div></form>`);
+  const f = $('#askF'); if (opts.onInput) { f.addEventListener('input', () => opts.onInput(f)); f.addEventListener('change', () => opts.onInput(f)); opts.onInput(f); }
+  f.onsubmit = async ev => {
+    ev.preventDefault(); const b = f.querySelector('button[type=submit]'); b.disabled = true; $('#askErr').textContent = '';
+    try { const vals = readForm(f); for (const k in vals) if (vals[k] instanceof File) vals[k + 'Id'] = await ES.upload(api, vals[k], k); const res = await fn(vals); closeModal(); if (opts.done) opts.done(res); else { toast(opts.ok || 'Saved.'); refresh(); } }
+    catch (e) { $('#askErr').textContent = errText(e); b.disabled = false; }
+  };
+}
+async function act(promise, ok) { try { const r = await promise; toast(ok || 'Done.'); refresh(); return r; } catch (e) { fail(e); } }
+function download(res, name) { const u = URL.createObjectURL(res.blob); const a = document.createElement('a'); a.href = u; a.download = res.name || name || 'export.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+async function openFile(id) { try { const r = await api('GET', '/api/files/' + id); window.open(URL.createObjectURL(r.blob), '_blank'); } catch (e) { fail(e); } }
+ACT.file = d => openFile(d.id);
+const fileLink = id => id ? `<button class="btn sm" data-act="file" data-id="${E(id)}">View document</button>` : '<span class="b bad">No file</span>';
+const loc = id => { const l = S.ref && S.ref.locations.find(x => x.id === id); return l ? l.name : id || '—'; };
+const empName = id => { const e = S.ref && S.ref.employees.find(x => x.id === id); return e ? e.name : id || '—'; };
+const locOpts = types => S.ref.locations.filter(l => !types || types.includes(l.type)).map(l => [l.id, l.name + ' (' + l.type + ')']);
+const runLink = id => `<a href="#/operations/runs/${E(id)}">${E(id)}</a>`;
+const caseLink = id => id ? `<a href="#/operations/cases/${E(id)}">${E(id)}</a>` : 'Non-funeral';
+const vehLink = id => id ? `<a href="#/fleet/vehicles/${E(id)}">${E(id)}</a>` : '<span class="b warn">No vehicle</span>';
+const today = () => ES.ymd(Date.now());
+const addD = (d, n) => ES.ymd(Date.parse(d + 'T12:00:00Z') - 4 * 3600e3 + n * 86400e3);
+const qs = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+const sum = (a, f) => a.reduce((s, x) => s + (+f(x) || 0), 0);
+
+document.addEventListener('click', e => {
+  if (e.target.closest && e.target.closest('.mroot')) return; // clicks inside the embedded phone belong to the mobile app
+  const t = e.target.closest('[data-act],[data-go]'); if (!t) { if (e.target.id === 'modal') closeModal(); return; }
+  if (t.dataset.go && !t.dataset.act) { if (e.target.closest('a,button') && e.target.closest('a,button') !== t) return; e.preventDefault(); go(t.dataset.go); return; }
+  const fn = ACT[t.dataset.act]; if (fn) { e.preventDefault(); fn(t.dataset, t, e); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('on')) closeModal(); });
+ACT.menu = () => $('#side').classList.toggle('open');
+
+/* ---------- authentication ---------- */
+function signedOut(msg) { S.token = null; S.me = null; try { sessionStorage.removeItem('es-erp-token'); } catch (e) { } if (S.es) S.es.close(); $('#app').hidden = true; $('#login').hidden = false; $('#loginErr').textContent = msg || ''; }
+$('#loginForm').onsubmit = async ev => {
+  ev.preventDefault(); const f = readForm(ev.target); $('#loginErr').textContent = '';
+  try {
+    const r = await api('POST', '/api/auth/login', { username: f.username.trim(), password: f.password, otp: f.otp || undefined, kind: 'erp' });
+    S.token = r.token; try { sessionStorage.setItem('es-erp-token', r.token); } catch (e) { }
+    ev.target.reset(); $('#otpRow').hidden = true; await boot(); if (r.mustChange) changePassword(true);
+  } catch (e) { if (e.code === 'MFA_REQUIRED' || e.code === 'MFA_INVALID') { $('#otpRow').hidden = false; ev.target.otp.focus(); } $('#loginErr').textContent = e.message; }
+};
+ACT.logout = async () => { try { await api('POST', '/api/auth/logout'); } catch (e) { } signedOut('Signed out.'); };
+function changePassword(forced) { ask(forced ? 'Change your temporary password' : 'Change password', [{ k: 'current', l: 'Current password', t: 'password', req: true }, { k: 'password', l: 'New password', t: 'password', req: true, help: 'At least 10 characters with upper case, lower case and a digit.' }], 'Change password', v => api('POST', '/api/auth/password', v), { ok: 'Password changed.' }); }
+ACT.password = () => changePassword(false);
+
+async function boot() {
+  try { S.me = await api('GET', '/api/me'); } catch (e) { return signedOut(e.status === 401 ? '' : e.message); }
+  if (!S.me.nav.length) { await api('POST', '/api/auth/logout').catch(() => { }); return signedOut('Field staff accounts use the Fleet Connect mobile app (/m/).'); }
+  S.ref = await api('GET', '/api/ref');
+  $('#login').hidden = true; $('#app').hidden = false;
+  $('#who').innerHTML = `<b>${E(S.me.employee ? S.me.employee.name : S.me.username)}</b><br>${E(S.me.role)}${S.me.readOnly ? ' · read-only' : ''}<br><a href="#" data-act="password" style="color:#cbd6ea">Change password</a>`;
+  $('#lang').value = ES.lang; connectStream(); bell(); render();
+}
+$('#lang').onchange = e => { ES.setLang(e.target.value); render(); };
+
+/* ---------- real-time synchronisation (SSE carries only entity + id; screens re-read through the API) ---------- */
+let reTimer;
+function connectStream() {
+  if (S.es) S.es.close();
+  const es = new EventSource('/api/stream?token=' + encodeURIComponent(S.token)); S.es = es;
+  es.onopen = () => { $('#live').className = 'pill on'; $('#live').title = 'Real-time connection active'; };
+  es.onerror = () => { $('#live').className = 'pill'; $('#live').title = 'Real-time connection lost — reconnecting'; };
+  es.onmessage = m => {
+    let d; try { d = JSON.parse(m.data); } catch (e) { return; }
+    if (d.type === 'notification') { bell(); if (d.title) toast(d.title); return; }
+    clearTimeout(reTimer); reTimer = setTimeout(() => {
+      const typing = document.activeElement && document.activeElement.closest('#view') && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+      if ($('#modal').classList.contains('on') || typing || S.noLive) { S.stale = true; return; }
+      refresh();
+    }, 700);
+    bell();
+  };
+}
+async function bell() { try { const n = await api('GET', '/api/notifications'); $('#bellN').textContent = n.filter(x => !x.read_at).length; S.notifs = n; } catch (e) { } }
+ACT.notif = async () => {
+  await bell(); const n = S.notifs || [];
+  openModal('Notifications', n.length ? n.slice(0, 80).map(x => `<div class="panel" style="margin-bottom:6px;${x.read_at ? 'opacity:.7' : ''}"><b>${E(x.title)}</b> ${x.prio === 'High' || x.prio === 'Critical' ? badge('Critical') : ''}<div class="small">${E(x.body || '')}</div><div class="note">${fdt(x.created)} · delivery: ${E(x.delivery.map(d => d.channel + ' ' + d.status).join(', ') || 'in-app')}</div><div class="bar" style="margin:6px 0 0">${x.link ? `<button class="btn sm" data-act="notifOpen" data-id="${x.id}" data-link="${E(x.link)}">Open</button>` : ''}${!x.read_at ? `<button class="btn sm" data-act="notifRead" data-id="${x.id}">Mark read</button>` : ''}</div></div>`).join('') : '<p class="muted">No notifications.</p>');
+};
+ACT.notifRead = async d => { await api('POST', '/api/notifications/' + d.id + '/read').catch(fail); ACT.notif(); };
+ACT.notifOpen = async d => { await api('POST', '/api/notifications/' + d.id + '/read').catch(() => { }); closeModal(); const [k, id] = d.link.split(':'); go({ run: '#/operations/runs/' + id, vehicle: '#/fleet/vehicles/' + id, case: '#/operations/cases/' + id }[k] || ({ expenses: '#/finance/expenses', timesheets: '#/staff/timesheets', sync: '#/operations/sync' }[k]) || '#/'); };
+
+/* ---------- universal search ---------- */
+const LINKS = { case: id => '#/operations/cases/' + id, run: id => '#/operations/runs/' + id, vehicle: id => '#/fleet/vehicles/' + id, employee: id => '#/staff/employees/' + id };
+let gqT;
+$('#gq').addEventListener('input', e => { clearTimeout(gqT); const t = e.target.value.trim(); if (t.length < 2) { $('#gres').hidden = true; return; } gqT = setTimeout(async () => { try { const r = await api('GET', '/api/search?q=' + encodeURIComponent(t)); $('#gres').innerHTML = r.length ? r.map(x => { const [k, id] = x.link.split(':'); return `<a href="${E(LINKS[k](id))}"><span class="t">${E(x.type)}</span><br><b>${E(x.label)}</b> <span class="small muted">${E(x.sub)}</span></a>`; }).join('') : '<p class="muted small" style="padding:8px 12px">No match.</p>'; $('#gres').hidden = false; } catch (x) { } }, 200); });
+$('#gq').addEventListener('keydown', e => { if (e.key === 'Enter') { const a = $('#gres a'); if (a) { location.hash = a.getAttribute('href'); $('#gres').hidden = true; } } if (e.key === 'Escape') $('#gres').hidden = true; });
+document.addEventListener('click', e => { if (!e.target.closest('.gsearch')) $('#gres').hidden = true; else if (e.target.closest('.gres a')) { $('#gres').hidden = true; $('#gq').value = ''; } });
+
+/* ======================================================================= DASHBOARD */
+const FIG_LINK = { runs: r => r.id && '#/operations/runs/' + r.id, cases: r => '#/operations/cases/' + r.id, vehicles: r => '#/fleet/vehicles/' + (r.vehicle_id || r.id), compliance: r => '#/fleet/vehicles/' + r.vehicle_id, maintenance: r => '#/fleet/vehicles/' + r.vehicle_id, odometer: r => '#/fleet/odometer', energy: r => '#/fleet/energy', expenses: () => '#/finance/expenses', timesheets: () => '#/staff/timesheets', sync: () => '#/operations/sync' };
+PAGES.home = async v => {
+  const d = await api('GET', '/api/dashboard'); S.dash = d; const groups = [...new Set(d.figures.map(f => f.group))];
+  v.innerHTML = `<p class="note">Every figure is calculated by the server from live records (${fdt(d.generatedAt)}). Select a figure to see the records behind it.</p>` + groups.map(g => `<h2>${E(g)}</h2><div class="cards">${d.figures.filter(f => f.group === g).map((f, i) => `<button class="kc ${f.value && /blocked|overrun|suspended|incomplete|sync|defects/.test(f.key) ? 'bad' : f.value && /unack|docs|maint|odo|review|unassigned/.test(f.key) ? 'warn' : ''}" data-act="fig" data-k="${E(f.key)}"><span class="v">${f.money ? ES.rs0(f.value) : f.value}</span><span class="l">${E(f.label)}</span></button>`).join('')}</div>`).join('');
+};
+ACT.fig = d => { const f = S.dash.figures.find(x => x.key === d.k); openModal(f.label, genericTable(f.rows, FIG_LINK[f.link])); $('#mBody').addEventListener('click', e => { if (e.target.closest('[data-go]')) closeModal(); }, { once: true }); };
+
+/* ======================================================================= DISPATCH BOARD */
+const posTxt = p => p ? `${badge(p.kind)} ${p.kind === 'Manual confirmation' ? E(p.src || '') : p.at ? ES.ago(p.at) + ' ago' : ''}` : '';
+function runCard(x) {
+  const drv = x.staff.find(s => s.role === 'Driver' && !s.released_at), others = x.staff.filter(s => s.role !== 'Driver' && !s.released_at);
+  return `<div class="panel" style="margin-bottom:8px;cursor:pointer" data-go="#/operations/runs/${E(x.id)}">
+  <div class="bar" style="margin:0"><b>${E(x.id)}</b>${badge(x.status)}${x.priority === 'Emergency' ? badge('Critical') : ''}<span class="sp"></span><span class="small">${hm(x.planned_start)}–${hm(x.planned_end)}</span></div>
+  <div class="small">${E(x.mission || '')} · ${caseLink(x.case_id)}</div>
+  <div class="small">${vehLink(x.vehicle_id)} · ${drv ? E(drv.name) : '<span class="b bad">No driver</span>'}${others.length ? ' + ' + others.map(s => E(s.name)).join(', ') : ''}</div>
+  ${x.nextLeg && ['In Progress', 'Dispatched', 'Confirmed'].includes(x.status) ? `<div class="small muted">Next: ${E(x.nextLeg.to_name)} (${hm(x.nextLeg.planned_arr)})</div>` : ''}
+  ${x.position ? `<div class="small">${posTxt(x.position)}</div>` : ''}
+  ${x.overrunMin ? `<div class="iss block">Overrun ${x.overrunMin} min${x.impact && x.impact.length ? ' — affects ' + x.impact.map(c => E(c.what)).join(', ') : ''}</div>` : ''}
+  ${x.flags && x.flags.length ? `<div class="iss warn">${x.flags.map(E).join('; ')}</div>` : ''}</div>`;
+}
+PAGES.board = async v => {
+  const d = await api('GET', '/api/board');
+  const col = (t, st, extra) => { const l = d.runs.filter(x => st.includes(x.status) && (!extra || extra(x))); return `<div><h3>${E(t)} <span class="b">${l.length}</span></h3>${l.map(runCard).join('') || '<p class="muted small">None</p>'}</div>`; };
+  const dl = d.delays || { conflicts: [], overruns: [] };
+  v.innerHTML = `<div class="bar"><button class="btn pri" data-go="#/operations/wizard">+ ${T('Create funeral operation')}</button><span class="note">Live — updates automatically. ${fdt(d.now)}</span></div>
+  ${dl.conflicts.length || dl.overruns.length ? `<div class="delaybox"><b>Delays and affected bookings</b>${dl.overruns.map(o => `<div class="small">Run ${runLink(o.src)} is ${o.overrunMin} min past its planned end${o.affected.length ? ' — next: ' + o.affected.map(a => E(a.what) + ' at ' + hm(a.start)).join(', ') : ''}</div>`).join('')}${dl.conflicts.map(c => `<div class="small">Actual times of ${runLink(c.src)} overlap ${c.ref_type === 'run' ? runLink(c.ref_id) : E(c.ref_type + ' ' + c.ref_id)} (${E(c.kind)} ${E(c.resourceName || c.resource)}, ${c.overlapMin} min, starts ${fdt(c.p_start)}) — <a href="#/operations/runs/${E(c.ref_id)}">reassign / reschedule</a></div>`).join('')}</div>` : ''}
+  <div class="grid g4">${col('To assign / acknowledge', ['Planned', 'Assigned', 'Awaiting Acknowledgement'])}${col('Ready to depart', ['Confirmed', 'Dispatched'])}${col('In progress', ['In Progress'])}${col('Exceptions & review', ['Suspended', 'Completed'])}</div>
+  <div class="grid g2" style="margin-top:12px"><div class="panel"><h3>Funerals in the next 48 hours</h3>${tbl([['Case', c => caseLink(c.id)], ['Service', 'service_type'], ['Funeral', c => fdt(c.funeral_at)], ['Status', c => badge(c.status)]], d.funerals)}</div>
+  <div class="panel"><h3>Mobile records needing attention</h3>${tbl([['Type', 'type'], ['Run', x => x.run_id ? runLink(x.run_id) : '—'], ['Problem', x => E(x.error || x.code)], ['Received', x => fdt(x.received_at)]], d.exceptions, { empty: 'No rejected mobile records.' })}<p><a href="#/operations/sync">Open sync exceptions</a></p></div></div>`;
+};
+
+/* ======================================================================= FUNERAL CASES */
+PAGES.cases = async (v, id) => {
+  if (id) return caseDetail(v, id);
+  const q = S.caseQ || {}; const list = await api('GET', '/api/cases?' + qs(q));
+  v.innerHTML = `<div class="bar"><input id="cq" placeholder="${T('Search')}: case, contract${can('deceased.read') ? ', name' : ''}" value="${E(q.q || '')}"><select id="cs">${['', 'Planned', 'In Progress', 'Completed', 'Closed', 'Cancelled'].map(s => opt(s, s || 'All statuses', q.status)).join('')}</select><button class="btn" data-act="caseSearch">${T('Search')}</button><span class="sp"></span>${can('case.write') && !ro() ? `<button class="btn pri" data-go="#/operations/wizard">+ ${T('Create funeral operation')}</button>` : ''}</div>
+  ${tbl([['Case', c => `<b>${E(c.id)}</b>`], ['Contract', c => E(c.contract_no || 'Non-contractual')], ['Deceased', c => E(c.deceased)], ['Service', 'service_type'], ['Funeral', c => fdt(c.funeral_at)], ['Status', c => badge(c.status)], ['Planned / committed', c => rs(c.cost.Planned + c.cost.Committed), 'r'], ['Actual (prov. + approved + final)', c => rs(c.cost['Provisional actual'] + c.cost['Approved actual'] + c.cost.Final), 'r']], list, { go: c => '#/operations/cases/' + c.id })}`;
+};
+ACT.caseSearch = () => { S.caseQ = { q: $('#cq').value, status: $('#cs').value }; render(); };
+async function caseDetail(v, id) {
+  const d = await api('GET', '/api/cases/' + encodeURIComponent(id)), c = d.case, k = d.costs, B = k.buckets;
+  v.innerHTML = `<div class="bar"><a href="#/operations/cases">← ${T('Funeral cases')}</a><h2 style="margin:0">${E(c.id)}</h2>${badge(c.status)}<span class="sp"></span>
+   ${can('case.write') && !ro() ? `<button class="btn" data-act="caseEdit" data-id="${E(c.id)}">Amend case</button><button class="btn pri" data-go="#/operations/wizard/${E(c.id)}">+ Add mission to this case</button>` : ''}</div>
+  ${caseSummary(d, k)}
+  <div class="grid g2"><div class="panel"><h3>Case</h3>${kv([['Contract', E(c.contract_no || 'Non-contractual service')], ['Deceased', E(c.deceased)], ['Internal ID code', `<code>${E(c.internal_ref)}</code> <span class="note">printed on the identification tag; scanned at collection and handover</span>`], ['Service type', E(c.service_type)], ['Date of death', E(c.dod)], ['Contact', E(c.contact)], ['Place of collection', E(loc(c.loc_deceased))], ['Funeral home', E(loc(c.funeral_home))], ['Ceremony', E(loc(c.ceremony))], ['Cemetery / crematorium', E(loc(c.cemetery))], ['Funeral date & time', fdt(c.funeral_at)], ['Instructions', E(c.instructions)], ['Registered', fdt(c.registered) + ' by ' + E(c.created_by)]])}</div>
+  <div class="panel"><h3>Cost of this case</h3><p class="note">Each run is counted once, in the bucket of its current cost status. Approved costs are locked versions.</p>
+   <div class="grid g3">${['Budgeted', 'Planned', 'Committed', 'Provisional actual', 'Approved actual', 'Final'].map(s => `<div><div class="small muted">${T(s)}</div><div class="big" style="font-size:20px">${rs(B[s])}</div></div>`).join('')}</div>
+   ${kv([['Actual to date', rs(k.actualToDate)], ['Expected total', rs(k.expectedTotal)], ['Actual data complete', k.actualComplete ? badge('Valid') : badge('Pending')], ['Measured km', n1(k.km)], ['Staff hours', n1(k.staffHours)], ['Budget variance', B.Budgeted ? rs(k.expectedTotal - B.Budgeted) : '—']])}</div></div>
+  <h2>Missions and vehicle runs</h2>${d.missions.map(m => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:6px"><b>${E(m.id)} · ${E(m.name)}</b> ${badge(m.status)} ${m.priority === 'Emergency' ? badge('Critical') : ''}<span class="note">${m.required_runs} run(s) required · a mission completes only when all its runs are resolved</span><span class="sp"></span>${can('mission.close') && !ro() && !['Closed', 'Cancelled'].includes(m.status) ? `<button class="btn sm" data-act="closeMission" data-id="${E(m.id)}">Close mission</button>` : ''}</div>
+   ${tbl([['Run', x => runLink(x.id)], ['Role', x => E(x.role || '')], ['Status', x => badge(x.status)], ['Vehicle', x => vehLink(x.vehicle_id)], ['Team', x => x.staff.filter(s => !s.released_at).map(s => E(s.name) + ' <span class="note">' + E(s.role) + '</span>').join('<br>')], ['Planned', x => fdt(x.planned_start) + '–' + hm(x.planned_end)], ['Actual', x => x.actual_start ? fdt(x.actual_start) + '–' + hm(x.actual_end) : '—'], ['Cost status', x => badge(x.cost.status)], ['Cost', x => rs(x.cost.total), 'r']], m.runs, { go: x => '#/operations/runs/' + x.id })}</div>`).join('') || '<p class="muted">No missions.</p>'}
+  <div class="grid g2"><div class="panel"><h3>Chain of custody</h3>${tbl([['When', h => fdt(h.at)], ['Event', h => E(h.kind)], ['Location', h => E(h.location)], ['Released by', 'releasing_party'], ['Received by', 'receiving_party'], ['Document', 'doc_ref'], ['Identity check', h => E(h.id_method) + (h.id_verified ? ' ' + badge('Verified') : '') + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')], ['Staff', h => E(h.employee)]], d.custody, { empty: 'No custody events recorded yet.' })}</div>
+  <div class="panel"><h3>Incidents & expenses</h3>${tbl([['Incident', 'id'], ['When', i => fdt(i.at)], ['Category', 'category'], ['Status', i => badge(i.status)]], d.incidents, { empty: 'No incidents.' })}${tbl([['Expense', 'id'], ['Category', 'category'], ['Gross', x => rs(x.gross), 'r'], ['Status', x => badge(x.status)]], d.expenses, { empty: 'No direct expenses.' })}</div></div>
+  ${d.audit.length ? `<h2>History</h2>${auditTable(d.audit.slice(0, 60))}` : ''}`;
+  S.case = c;
+}
+function caseSummary(d, k) {
+  const st = k.completion || {}, sumL = f => k.lines.reduce((t, l) => t + (f(l.cost) || 0), 0), other = (k.otherExpenses || []).reduce((t, x) => t + x.net, 0);
+  const runs = d.missions.flatMap(m => m.runs), done = runs.filter(r => ['Completed', 'Approved', 'Closed'].includes(r.status)).length, live = runs.filter(r => r.status !== 'Cancelled').length;
+  const cell = (l, v, cls) => `<div><div class="l">${E(l)}</div><div class="v ${cls || ''}">${v}</div></div>`;
+  return `<div class="sumstrip">${cell('Operations', done + ' / ' + live + ' runs done')}${cell('Cost status', badge(st.label || '—'))}${cell('Actual to date', rs(k.actualToDate))}${cell('Still planned / committed', rs(st.outstandingPlannedCommitted))}${cell('Expected total', rs(k.expectedTotal))}${cell('Budget', k.buckets.Budgeted ? rs(k.buckets.Budgeted) + ' <span class="small ' + (k.expectedTotal > k.buckets.Budgeted ? 'muted' : 'muted') + '">' + (k.expectedTotal > k.buckets.Budgeted ? 'over ' : 'under ') + rs(Math.abs(k.expectedTotal - k.buckets.Budgeted)) + '</span>' : '—')}</div>
+  <div class="sumstrip">${cell('Vehicle (standard rate)', rs(sumL(c => c.vehicleStandard && c.vehicleStandard.cost)))}${cell('Energy', rs(sumL(c => c.energy && c.energy.cost)))}${cell('Labour', sumL(c => c.labourTotal) || sumL(c => (c.labour || []).reduce((t, l) => t + (l.total || 0), 0)) ? rs(sumL(c => c.labourTotal)) : '—')}${cell('Expenses on runs', rs(sumL(c => c.expenses && c.expenses.total)))}${cell('Mission / shared expenses', rs(other))}${cell('Outstanding approvals', (st.pendingOperationalApprovals || []).length + ' runs · ' + (st.pendingFinancialApprovals || []).length + ' expenses' + ((st.adjustmentsAwaitingReapproval || []).length ? ' · ' + st.adjustmentsAwaitingReapproval.length + ' adjustments' : ''))}</div>
+  ${(st.outstandingRuns || []).length ? `<div class="iss warn">Not fully costed: ${st.outstandingRuns.length} run(s) still to be carried out (${st.outstandingRuns.map(runLink).join(', ')}).</div>` : ''}`;
+}
+function auditTable(rows) { return tbl([['When', a => fdt(a.at)], ['User', a => E(a.username) + ' <span class="note">' + E(a.role || '') + '</span>'], ['Record', a => E(a.entity) + ' ' + E(a.ref)], ['Action', a => E(a.action)], ['Change', a => `<span class="small">${a.before ? 'before ' + E(a.before) + '<br>' : ''}${a.after ? 'after ' + E(a.after) : ''}</span>`], ['Reason', a => E(a.reason || '')]], rows); }
+ACT.caseEdit = () => { const c = S.case; ask('Amend case ' + c.id, [{ k: 'contract_no', l: 'Contract number', v: c.contract_no }, can('deceased.read') && { k: 'deceased', l: 'Name of deceased', v: c.deceased }, { k: 'contact', l: 'Family contact', v: c.contact }, { k: 'service_type', l: 'Service type', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only', 'Emergency'], v: c.service_type }, { k: 'funeral_at', l: 'Funeral date & time', t: 'datetime', v: c.funeral_at ? ES.localIso(c.funeral_at) : '' }, { k: 'instructions', l: 'Instructions', t: 'textarea', v: c.instructions, w: 'w3' }, { k: 'reason', l: 'Reason for amendment', req: true, w: 'w3' }], 'Save amendment', b => api('PATCH', '/api/cases/' + c.id, b), { ok: 'Case amended. Changes to timings do not move runs — reschedule the affected runs.' }); };
+ACT.closeMission = d => ask('Close mission ' + d.id, [{ k: 'note', l: 'Closing note', t: 'textarea', w: 'w3' }], 'Close mission', b => api('POST', '/api/missions/' + d.id + '/close', b), { intro: '<p class="note">The server checks that every run is approved or resolved and that custody is complete.</p>' });
+
+/* ======================================================================= CREATE FUNERAL OPERATION (wizard) */
+const W = { step: 0 };
+const STEPS = ['Case & contract', 'Places & timing', 'Missions, runs & routes', 'Resources', 'Check & confirm'];
+PAGES.wizard = async (v, caseId) => {
+  if (ro()) { v.innerHTML = '<p class="muted">Read-only account.</p>'; return; }
+  if (W.forCase !== (caseId || '')) { Object.assign(W, { step: 0, forCase: caseId || '', c: { branch_id: S.ref.branches[0].id }, gen: null, sug: null, prev: null }); if (caseId) { const d = await api('GET', '/api/cases/' + encodeURIComponent(caseId)); W.c = Object.assign({}, d.case, { collect_at: '', funeral_at: d.case.funeral_at ? ES.localIso(d.case.funeral_at) : '' }); W.step = 1; } }
+  S.noLive = true;
+  const st = `<div class="steps">${STEPS.map((s, i) => `<span class="${i === W.step ? 'on' : i < W.step ? 'done' : ''}">${i + 1}. ${E(s)}</span>`).join('')}</div>`;
+  v.innerHTML = st + `<div id="wz"></div>`; const wz = $('#wz');
+  [wStep0, wStep1, wStep2, wStep3, wStep4][W.step](wz);
+};
+const leaveWizard = () => { S.noLive = false; };
+window.addEventListener('hashchange', () => { if (S.page !== 'wizard') leaveWizard(); });
+function wNav(back, nextLabel) { return `<p class="err" id="wErr"></p><div class="bar">${back ? `<button class="btn" data-act="wBack">${T('Back')}</button>` : ''}<button class="btn pri" data-act="wNext">${E(nextLabel || T('Next'))}</button><span class="sp"></span><button class="btn" data-act="wReset">Start again</button></div>`; }
+function wSave() { const f = $('#wzF'); if (f) Object.assign(W.c, readForm(f)); }
+ACT.wBack = () => { wSave(); W.step--; render(); };
+ACT.wReset = () => { W.forCase = null; S.noLive = false; go('#/operations/wizard'); };
+ACT.wNext = async () => { wSave(); $('#wErr').textContent = ''; try { await [wNext0, wNext1, wNext2, wNext3, wNext4][W.step](); } catch (e) { $('#wErr').textContent = errText(e); } };
+function wStep0(el) {
+  const c = W.c;
+  el.innerHTML = `<form id="wzF" class="panel"><h3>Funeral case</h3>${fields([
+    { k: 'contract_no', l: 'Funeral contract number', v: c.contract_no, help: 'Leave blank for a non-contractual service.' },
+    { t: 'html', w: 'w2', html: `<div style="padding-top:20px"><button class="btn" type="button" data-act="wContract">Retrieve from contract system</button> <span id="ctInfo" class="small">${W.contract ? E(W.contract.holder + ' · ' + W.contract.scheme + ' · ' + W.contract.status) : ''}</span></div>` },
+    { k: 'branch_id', l: 'Responsible branch', t: 'select', o: S.ref.branches.map(b => [b.id, b.name]), v: c.branch_id, req: true, blank: false },
+    { k: 'deceased', l: 'Name of deceased', v: c.deceased, req: true }, { k: 'dod', l: 'Date of death', t: 'date', v: c.dod },
+    { k: 'contact', l: 'Family contact (name, phone)', v: c.contact },
+    { k: 'service_type', l: 'Service type', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only', 'Emergency'], v: c.service_type, req: true },
+    { k: 'coordinator_id', l: 'Funeral coordinator', t: 'select', o: S.ref.employees.filter(e => e.active).map(e => [e.id, e.name]), v: c.coordinator_id }
+  ])}</form>` + wNav(false);
+}
+ACT.wContract = async () => { wSave(); try { const k = await api('GET', '/api/contracts/' + encodeURIComponent(W.c.contract_no || '')); W.contract = k; if (!W.c.deceased && k.beneficiaries.length === 1) W.c.deceased = k.beneficiaries[0]; render(); toast('Contract retrieved: ' + k.status + (k.beneficiaries.length ? ' · beneficiaries: ' + k.beneficiaries.join(', ') : '')); } catch (e) { fail(e); } };
+async function wNext0() { if (!W.c.deceased || !W.c.service_type) throw new Error('Enter the name of the deceased and the service type.'); if (W.contract && W.contract.status !== 'Active') throw new Error('Contract ' + W.contract.no + ' is ' + W.contract.status + '.'); W.step = 1; render(); }
+function wStep1(el) {
+  const c = W.c, tpl = S.ref.templates;
+  const defTpl = c.template || ({ Burial: 'BURIAL', Cremation: 'CREMATION', Repatriation: 'REPAT', 'Collection only': c.loc_deceased && /^H-/.test(c.loc_deceased) ? 'HOSP_COLL' : 'RES_COLL', Emergency: 'EMERGENCY' }[c.service_type]) || tpl[0].id;
+  el.innerHTML = `<form id="wzF" class="panel">${W.forCase ? `<p class="note">Adding missions to existing case <b>${E(W.forCase)}</b>.</p>` : ''}<h3>Operation template</h3>${fields([{ k: 'template', l: 'Template', t: 'select', o: tpl.map(t => [t.id, t.name]), v: defTpl, req: true, blank: false, w: 'w2', help: 'The template proposes missions, vehicle runs and routes. You can change everything in the next step.' }])}
+   <h3>Places</h3>${fields([{ k: 'loc_deceased', l: 'Place of collection (hospital, residence, clinic…)', t: 'select', o: locOpts(['Hospital', 'Residence', 'Private clinic', 'Police or forensic facility', 'Airport facility', 'Other']), v: c.loc_deceased }, { k: 'funeral_home', l: 'Funeral home / mortuary', t: 'select', o: locOpts(['Funeral home']), v: c.funeral_home }, { k: 'ceremony', l: 'Place of ceremony', t: 'select', o: locOpts(['Church', 'Temple', 'Mosque', 'Residence', 'Funeral home', 'Other']), v: c.ceremony }, { k: 'cemetery', l: 'Cemetery / crematorium', t: 'select', o: locOpts(['Cemetery', 'Crematorium', 'Airport facility']), v: c.cemetery }])}
+   <h3>Timing (Mauritius time)</h3>${fields([{ k: 'collect_at', l: 'Collection of the deceased', t: 'datetime', v: c.collect_at, help: 'Blank = as soon as possible (next 15-minute slot after 45 min).' }, { k: 'funeral_at', l: 'Funeral (ceremony start)', t: 'datetime', v: c.funeral_at }, { k: 'instructions', l: 'Special instructions', t: 'textarea', v: c.instructions, w: 'w2' }])}</form>` + wNav(!W.forCase, 'Generate operation');
+}
+async function wNext1() {
+  const c = W.c; W.gen = await api('POST', '/api/operations/generate', { template: c.template, case: Object.assign({}, c, { collect_at: c.collect_at || undefined, funeral_at: c.funeral_at || undefined }) });
+  if (!W.gen.missions.length) throw new Error('The template produced no missions — check that the required places and the funeral time are entered.');
+  W.sug = null; W.prev = null; W.step = 2; render();
+}
+function wStep2(el) {
+  const g = W.gen;
+  el.innerHTML = `<p class="note">Each vehicle run is a separate operation with its own vehicle, team, route, times, odometer and cost. Untick runs you do not need. Times are recalculated by the server from the route.</p>` + g.missions.map((m, mi) => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:6px"><b>Mission ${mi + 1}: ${E(m.name)}</b> ${badge(m.priority === 'Emergency' ? 'Critical' : 'Planned')}<span class="sp"></span><button class="btn sm" data-act="wAddRun" data-m="${mi}">+ Add vehicle run</button></div>
+   ${m.runs.map((r, ri) => `<div class="panel" style="background:var(--panel);margin-bottom:6px" data-run="${mi}.${ri}"><div class="fg">
+     <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" data-k="use" ${r.skip ? '' : 'checked'}> Include run ${ri + 1}${r.optional ? ' (optional)' : ''}</label>
+     <label class="f">Role<input data-k="role" value="${E(r.role || '')}"></label>
+     <label class="f">Planned start<input type="datetime-local" data-k="planned_start" value="${E(r.planned_start)}"></label>
+     <label class="f">Staff required (incl. driver)<input type="number" min="1" data-k="required_staff" value="${E(r.required_staff)}"></label>
+     <label class="f">Passengers<input type="number" min="0" data-k="passengers" value="${E(r.passengers)}"></label>
+     <label class="f">Suitable categories<select data-k="required_categories" multiple size="3">${S.ref.categories.map(c => opt(c.name, c.name, (r.required_categories || []).includes(c.name) ? c.name : '')).join('')}</select></label>
+     <label class="f">Preparation (min)<input type="number" data-k="prep_min" value="${E(r.prep_min)}"></label><label class="f">Cleaning & return (min)<input type="number" data-k="clean_min" value="${E(r.clean_min)}"></label></div>
+     <table><thead><tr><th>#</th><th>From</th><th>To</th><th>Wait (min)</th><th>Collection</th><th>Handover</th><th></th></tr></thead><tbody>${r.legs.map((l, li) => `<tr data-leg="${li}"><td>${li + 1}</td><td><select data-l="from_loc">${locOpts().map(o => opt(o[0], o[1], l.from_loc)).join('')}</select></td><td><select data-l="to_loc">${locOpts().map(o => opt(o[0], o[1], l.to_loc)).join('')}</select></td><td><input type="number" style="width:80px" data-l="wait_min" value="${E(l.wait_min)}"></td><td><input type="checkbox" data-l="needs_collection" ${l.needs_collection ? 'checked' : ''}></td><td><input type="checkbox" data-l="needs_handover" ${l.needs_handover ? 'checked' : ''}></td><td><button class="btn sm" data-act="wDelLeg" data-r="${mi}.${ri}" data-l="${li}">✕</button></td></tr>`).join('')}</tbody></table>
+     <button class="btn sm" data-act="wAddLeg" data-r="${mi}.${ri}">+ Add stop</button></div>`).join('')}</div>`).join('') + wNav(!W.forCase || true, 'Find available resources');
+}
+function wReadRuns() {
+  document.querySelectorAll('#wz [data-run]').forEach(box => {   // wizard only — the embedded phone also uses data-run
+    const [mi, ri] = box.dataset.run.split('.').map(Number), r = W.gen.missions[mi].runs[ri];
+    box.querySelectorAll('[data-k]').forEach(i => { const k = i.dataset.k; if (k === 'use') r.skip = !i.checked; else if (k === 'required_categories') r[k] = [...i.selectedOptions].map(o => o.value); else r[k] = i.type === 'number' ? +i.value : i.value; });
+    box.querySelectorAll('[data-leg]').forEach(tr => { const l = r.legs[+tr.dataset.leg]; tr.querySelectorAll('[data-l]').forEach(i => { l[i.dataset.l] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? +i.value : i.value; }); });
+  });
+}
+ACT.wAddLeg = d => { wReadRuns(); const [mi, ri] = d.r.split('.').map(Number), r = W.gen.missions[mi].runs[ri], last = r.legs[r.legs.length - 1]; r.legs.push({ from_loc: last ? last.to_loc : S.ref.locations[0].id, to_loc: S.ref.locations[0].id, wait_min: 0 }); render(); };
+ACT.wDelLeg = d => { wReadRuns(); const [mi, ri] = d.r.split('.').map(Number); W.gen.missions[mi].runs[ri].legs.splice(+d.l, 1); render(); };
+ACT.wAddRun = d => { wReadRuns(); const m = W.gen.missions[+d.m], b = m.runs[0]; m.runs.push({ role: 'Additional vehicle', required_categories: [], required_staff: 1, passengers: 0, prep_min: 15, clean_min: 20, planned_start: b ? b.planned_start : ES.localIso(Date.now() + 3600e3), legs: b ? JSON.parse(JSON.stringify(b.legs)).map(l => Object.assign(l, { needs_collection: false, needs_handover: false })) : [], staff: [], vehicle_id: null }); render(); };
+function payload(assign) { const c = W.c; return { template: W.gen.template, budget: W.gen.budget, assign, case: W.forCase ? { id: W.forCase } : { contract_no: c.contract_no || null, branch_id: c.branch_id, deceased: c.deceased, dod: c.dod || null, contact: c.contact || null, service_type: c.service_type, coordinator_id: c.coordinator_id || null, loc_deceased: c.loc_deceased || null, funeral_home: c.funeral_home || null, ceremony: c.ceremony || null, cemetery: c.cemetery || null, funeral_at: c.funeral_at || null, instructions: c.instructions || null }, missions: W.gen.missions }; }
+const usedRuns = () => W.gen.missions.flatMap((m, mi) => m.runs.map((r, ri) => ({ r, mi, ri })).filter(x => !x.r.skip && x.r.legs.length));
+async function wNext2() { wReadRuns(); if (!usedRuns().length) throw new Error('Include at least one vehicle run.'); const s = await api('POST', '/api/operations/suggest', payload(false)); W.sug = s; W.step = 3; render(); }
+function wStep3(el) {
+  const runs = usedRuns();
+  const hid = runs.reduce((t, _, i) => { const a = W.sug[i] || { vehicles: [], staff: [] }; return t + a.vehicles.filter(x => !x.eligible).length; }, 0);
+  el.innerHTML = `<div class="bar"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="wAll" ${W.showAll ? 'checked' : ''}> Also show unavailable vehicles and staff, with the reason</label></div><p class="note">Only eligible resources are listed by default. Availability is checked by the server against confirmed bookings, maintenance blocks, compliance documents, defects, licences, rosters, leave, rest periods, travel time between jobs and EV range. Ineligible resources are listed with the reason and cannot be selected.</p>` + runs.map(({ r }, i) => {
+    const a = W.sug[i] || { vehicles: [], staff: [] }, drivers = a.staff.filter(s => s.roles.includes('Driver')).sort((p, q) => q.driverEligible - p.driverEligible), need = Math.max(0, (r.required_staff || 1) - 1);
+    const curStaff = (r.staff || []).filter(s => s.role !== 'Driver').map(s => s.emp_id);
+    const cv = a.vehicles.find(x => x.id === r.vehicle_id), cd = a.staff.find(x => (r.staff || []).some(s => s.role === 'Driver' && s.emp_id === x.id)), probs = [cv && !cv.eligible ? cv.blocks.join('; ') : '', cd && !cd.driverEligible ? cd.driverBlocks.join('; ') : ''].concat(a.staff.filter(x => curStaff.includes(x.id) && !x.staffEligible).map(x => x.staffBlocks.join('; '))).filter(Boolean);
+    return `<div class="panel" style="margin-bottom:10px" data-res="${i}">${probs.map(t => `<div class="iss block">Current choice not eligible: ${E(t)}</div>`).join('')}<b>${E(r.role || 'Run ' + (i + 1))}</b> · ${E(r.planned_start.replace('T', ' '))} · ${r.legs.map(l => E(loc(l.from_loc))).concat(E(loc(r.legs[r.legs.length - 1].to_loc))).join(' → ')}
+     <div class="fg" style="margin-top:8px"><label class="f">Vehicle<select data-x="vehicle"><option value="">— not yet —</option>${a.vehicles.filter(x => x.eligible || W.showAll || r.vehicle_id === x.id).map(x => `<option value="${E(x.id)}" ${x.eligible ? '' : 'disabled'} ${r.vehicle_id === x.id ? 'selected' : ''}>${E(x.id + ' ' + x.reg + ' · ' + x.category + ' · ' + x.power + (x.kmToStart != null ? ' · ' + x.kmToStart + ' km away' : '') + (x.eligible ? '' : ' — ' + x.blocks.join('; ')))}</option>`).join('')}</select></label>
+     <label class="f">Driver<select data-x="driver"><option value="">— not yet —</option>${drivers.filter(x => x.driverEligible || W.showAll || (r.staff || []).some(s => s.emp_id === x.id)).map(x => `<option value="${E(x.id)}" ${x.driverEligible ? '' : 'disabled'} ${(r.staff || []).some(s => s.role === 'Driver' && s.emp_id === x.id) ? 'selected' : ''}>${E(x.name + (x.expectedOvertimeMin ? ' · ' + x.expectedOvertimeMin + ' min overtime' : '') + (x.driverEligible ? '' : ' — ' + x.driverBlocks.join('; ')))}</option>`).join('')}</select></label>
+     ${need ? `<label class="f w2">Funeral assistants / team (${need} required)<select data-x="staff" multiple size="5">${a.staff.filter(x => x.staffEligible || W.showAll || curStaff.includes(x.id)).map(x => `<option value="${E(x.id)}" ${x.staffEligible ? '' : 'disabled'} ${curStaff.includes(x.id) ? 'selected' : ''}>${E(x.name + ' (' + x.roles.join('/') + ')' + (x.expectedOvertimeMin ? ' · ' + x.expectedOvertimeMin + ' min OT' : '') + (x.staffEligible ? '' : ' — ' + x.staffBlocks.join('; ')))}</option>`).join('')}</select><span class="note">Ctrl/⌘-click to select several.</span></label>` : ''}</div></div>`;
+  }).join('') + `<div class="bar"><button class="btn" data-act="wRecheck">Re-check availability with these choices</button><span class="note">Driver authorisation depends on the vehicle chosen — re-check after choosing vehicles.</span></div>` + wNav(true, 'Check the operation');
+}
+document.addEventListener('change', e => { if (e.target.id === 'wAll') { wReadRes(); W.showAll = e.target.checked; render(); } });
+function wReadRes() { const runs = usedRuns(); document.querySelectorAll('#wz [data-res]').forEach(box => { const r = runs[+box.dataset.res].r, v = box.querySelector('[data-x=vehicle]').value, drv = box.querySelector('[data-x=driver]').value, st = box.querySelector('[data-x=staff]'); r.vehicle_id = v || null; r.staff = []; if (drv) r.staff.push({ emp_id: drv, role: 'Driver' }); if (st) [...st.selectedOptions].forEach(o => { if (o.value !== drv) r.staff.push({ emp_id: o.value, role: 'Funeral assistant' }); }); }); }
+ACT.wRecheck = async () => { wReadRes(); try { W.sug = await api('POST', '/api/operations/suggest', payload(false)); render(); } catch (e) { $('#wErr').textContent = errText(e); } };
+async function wNext3() { wReadRes(); W.prev = await api('POST', '/api/operations/preview', payload(false)); W.step = 4; render(); }
+function wStep4(el) {
+  const p = W.prev;
+  if (p.ok === false && p.error) { el.innerHTML = `<div class="iss block">${E(p.error)}</div><p class="note">If the run named belongs to this same operation (it has not been saved yet), the same vehicle or employee has been chosen for two runs whose times overlap. Go back and choose a different resource for one of them.</p>` + wNav(true, 'Re-check'); return; }
+  const complete = usedRuns().every(({ r }) => r.vehicle_id && r.staff.some(s => s.role === 'Driver'));
+  el.innerHTML = p.runs.map(r => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:4px"><b>${E(r.role || r.id)}</b> · ${E(r.vehicle || 'no vehicle')} · ${r.staff.map(s => E(s.name) + ' (' + E(s.role) + ')').join(', ') || 'no team'}<span class="sp"></span>${fdt(r.planned_start)}–${hm(r.planned_end)} · est. ${rs(r.cost.total)}</div>
+    <table><thead><tr><th>#</th><th>From</th><th>To</th><th class="r">km (est.)</th><th class="r">Drive</th><th>Depart</th><th>Arrive</th><th class="r">Wait</th><th></th></tr></thead><tbody>${r.legs.map(l => `<tr><td>${l.seq}</td><td>${E(loc(l.from))}</td><td>${E(loc(l.to))}</td><td class="r">${n1(l.km)}</td><td class="r">${l.min} min</td><td>${hm(l.dep)}</td><td>${hm(l.arr)}</td><td class="r">${l.wait}</td><td>${l.collect ? badge('Collection') : ''}${l.handover ? badge('Handover') : ''}</td></tr>`).join('')}</tbody></table>
+    ${issues(r.eligibility.issues)}</div>`).join('') + `<div class="panel"><b>Estimated planned cost of the operation: ${rs(p.estimatedTotal)}</b> <span class="note">(standard vehicle rates, consumption model and scheduled labour; becomes Committed at dispatch)</span></div>
+    <p class="err" id="wErr"></p><div class="bar"><button class="btn" data-act="wBack">${T('Back')}</button><button class="btn" data-act="wCommit" data-assign="0">Save as planned (assign later)</button>${can('dispatch') ? `<button class="btn pri" data-act="wCommit" data-assign="1" ${p.ok && complete ? '' : 'disabled title="Every run needs an eligible vehicle and driver with no blocking issue"'}>Confirm and send to staff for acknowledgement</button>` : ''}</div>`;
+}
+const wNext4 = async () => { };
+ACT.wCommit = async d => { try { const r = await api('POST', '/api/operations', payload(d.assign === '1')); toast('Operation saved: case ' + r.caseId + ', ' + r.runs.length + ' vehicle run(s).' + (d.assign === '1' ? ' Staff have been notified to acknowledge.' : '')); W.forCase = null; S.noLive = false; go('#/operations/cases/' + r.caseId); } catch (e) { $('#wErr').textContent = errText(e); } };
+
+/* ======================================================================= VEHICLE RUNS */
+PAGES.runs = async (v, id) => {
+  if (id) return runDetail(v, id);
+  const q = S.runQ || { from: addD(today(), -1), to: addD(today(), 2) };
+  const list = await api('GET', '/api/runs?' + qs(Object.assign({ open: '1' }, q)));
+  v.innerHTML = `<div class="bar"><label class="f">From<input type="date" id="rf" value="${E(q.from)}"></label><label class="f">To<input type="date" id="rt" value="${E(q.to)}"></label><label class="f">Status<select id="rst">${['', 'Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched', 'In Progress', 'Suspended', 'Completed', 'Approved', 'Cancelled'].map(s => opt(s, s || 'All', q.status)).join('')}</select></label><button class="btn" data-act="runSearch" style="align-self:flex-end">${T('Search')}</button></div>
+  ${tbl([['Run', x => `<b>${E(x.id)}</b>`], ['Mission', x => E(x.mission)], ['Case', x => caseLink(x.case_id)], ['Status', x => badge(x.status)], ['Vehicle', x => E(x.vehicle_id || '—')], ['Driver', x => E((x.staff.find(s => s.role === 'Driver' && !s.released_at) || {}).name || '—')], ['Planned', x => fdt(x.planned_start) + '–' + hm(x.planned_end)], ['Actual', x => x.actual_start ? fdt(x.actual_start) + '–' + hm(x.actual_end) : '—'], ['Flags', x => x.flags.length ? badge('Pending') : '']], list, { go: x => '#/operations/runs/' + x.id })}`;
+};
+ACT.runSearch = () => { S.runQ = { from: $('#rf').value, to: $('#rt').value, status: $('#rst').value }; render(); };
+const LIFE = ['Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched', 'In Progress', 'Completed', 'Approved', 'Closed'];
+async function runDetail(v, id) {
+  const x = await api('GET', '/api/runs/' + encodeURIComponent(id)); S.run = x;
+  const li = LIFE.indexOf(x.status), w = can('dispatch') && !ro(), c = x.cost, act = (a, l, cls) => `<button class="btn ${cls || ''}" data-act="${a}">${E(l)}</button>`;
+  const next = { Planned: [['Assigned', 'Mark assigned']], Assigned: [['Awaiting Acknowledgement', 'Send for acknowledgement']], Confirmed: [['Dispatched', 'Dispatch (final re-check)']] }[x.status] || [];
+  v.innerHTML = `<div class="bar"><a href="#/operations/cases/${E(x.mission.case_id || '')}">← ${x.mission.case_id ? 'Case ' + E(x.mission.case_id) : T('Vehicle runs')}</a><h2 style="margin:0">Run ${E(x.id)}</h2>${badge(x.status)}<span class="small">${E(x.role || '')} · mission ${E(x.mission.name)}</span></div>
+  <div class="life">${LIFE.map((s, i) => `<span class="${s === x.status ? 'on' : i < li ? 'past' : ''}">${E(T(s))}</span>`).join('')}${['Suspended', 'Cancelled'].includes(x.status) ? `<span class="on" style="background:var(--bad)">${E(x.status)}</span>` : ''}</div>
+  ${x.status === 'Suspended' ? `<div class="iss block">Suspended ${fdt(x.suspended_at)}: ${E(x.suspend_reason)}${x.replacement ? ' · replacement run ' + runLink(x.replacement.id) + ' ' + badge(x.replacement.status) : ' · no replacement arranged yet'}</div>` : ''}
+  ${x.replaces_run ? `<div class="iss warn">Replacement for run ${runLink(x.replaces_run)}</div>` : ''}
+  <div class="bar">${w ? next.map(n => `<button class="btn pri" data-act="runTo" data-to="${E(n[0])}">${E(n[1])}</button>`).join('') : ''}
+   ${w && ['Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched'].includes(x.status) ? act('runResched', 'Reschedule / change vehicle') + act('runVeh', 'Assign vehicle') + act('runStaff', 'Add staff') : ''}
+   ${w && ['In Progress', 'Dispatched', 'Confirmed'].includes(x.status) ? act('runReplace', 'Breakdown / replace vehicle', 'bad') : ''}
+   ${w && ['Confirmed', 'Dispatched', 'In Progress', 'Suspended'].includes(x.status) ? act('runAction', 'Record progress (phone unavailable)') : ''}
+   ${can('run.approve') && !ro() && ['Completed', 'Suspended'].includes(x.status) ? act('runApprove', 'Review & approve run', 'pri') : ''}
+   ${can('cost.approve') && !ro() && x.status === 'Approved' ? act('runReapprove', 'Re-approve cost (new version)') : ''}
+   ${w && !['In Progress', 'Completed', 'Approved', 'Closed', 'Cancelled', 'Suspended'].includes(x.status) ? act('runCancel', 'Cancel run') : ''}</div>
+  <div class="grid g2"><div class="panel"><h3>Assignment</h3>${kv([['Vehicle', x.vehicle ? vehLink(x.vehicle.id) + ' ' + E(x.vehicle.reg + ' · ' + x.vehicle.category + ' · ' + x.vehicle.power) + (x.vehicle.battery_pct != null ? ` · battery ${x.vehicle.battery_pct}% (${E(x.vehicle.battery_src || '')}, ${ES.ago(x.vehicle.battery_at)} ago)` : '') : '<span class="b bad">Not assigned</span>'], ['Planned', fdt(x.planned_start) + ' – ' + fdt(x.planned_end)], ['Actual', x.actual_start ? fdt(x.actual_start) + ' – ' + (x.actual_end ? fdt(x.actual_end) : 'running') : '—'], ['Required', x.required_staff + ' staff · ' + x.passengers + ' passengers · ' + (x.required_categories.join(', ') || 'any category')], ['Primary GPS device', E(x.primary_device || '—') + ` · ${x.gpsPoints.n} points${x.gpsPoints.last ? ', last ' + ES.ago(x.gpsPoints.last) + ' ago' : ''}`], ['Distance', `${n1(x.distance.km)} km <span class="note">${E(x.distance.basis)}${x.distance.verified === false ? ' (pending verification)' : ''}</span>`], ['Odometer', `start ${x.odometer.start ? x.odometer.start.km + ' ' + badge(x.odometer.start.status) : '—'} · end ${x.odometer.end ? x.odometer.end.km + ' ' + badge(x.odometer.end.status) : '—'}`], ['Supervisor note', E(x.supervisor_note)]])}
+   <h3>Team</h3>${tbl([['Employee', s => E(s.name)], ['Role', 'role'], ['Acknowledged', s => s.ack_at ? fdt(s.ack_at) : badge('Pending')], ['Joined', s => fdt(s.joined_at)], ['Left', s => fdt(s.left_at)], ['', s => s.released_at ? 'Released ' + fdt(s.released_at) + ' ' + E(s.release_reason || '') : w && !['Completed', 'Approved', 'Closed'].includes(x.status) ? `<button class="btn sm" data-act="runRepEmp" data-emp="${E(s.emp_id)}">Replace</button> <button class="btn sm" data-act="runRemove" data-emp="${E(s.emp_id)}">Remove</button>` : '']], x.staff)}</div>
+  <div class="panel"><h3>Mandatory controls (${E(['Dispatched', 'Confirmed'].includes(x.status) ? 'dispatch' : 'planning')} check)</h3>${issues(x.eligibility.issues)}
+   <h3>Cost — ${badge(c.status)} ${c.version ? 'version ' + c.version + ' approved by ' + E(c.approvedBy) : ''}</h3>${costBlock(c)}</div></div>
+  <h2>Route</h2>${tbl([['#', 'seq'], ['From', 'from_name'], ['To', l => E(l.to_name) + ' <span class="note">' + E(l.to_type) + '</span>'], ['km est.', l => n1(l.km_est), 'r'], ['Planned dep.', l => hm(l.planned_dep)], ['Planned arr.', l => hm(l.planned_arr)], ['Actual arr.', l => l.actual_arr ? hm(l.actual_arr) + ' <span class="note">' + E(l.arr_method || '') + (l.arr_gps_dist_m != null ? ' ' + l.arr_gps_dist_m + ' m' : '') + '</span>' : '—'], ['Actual dep.', l => hm(l.actual_dep)], ['Custody', l => (l.needs_collection ? badge('Collection') : '') + (l.needs_handover ? badge('Handover') : '')], ['Status', l => badge(l.status)]], x.legs)}
+  <div class="grid g2"><div class="panel"><h3>Custody records</h3>${tbl([['When', h => fdt(h.at)], ['Event', 'kind'], ['Where', 'location'], ['From → to', h => E(h.releasing_party) + ' → ' + E(h.receiving_party)], ['Document', 'doc_ref'], ['ID check', h => E(h.id_method) + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')]], x.handovers, { empty: 'None.' })}</div>
+  <div class="panel"><h3>Inspections</h3>${tbl([['When', i => fdt(i.at)], ['Type', 'kind'], ['Result', i => badge(i.result)], ['Remarks', i => E(i.remarks || '')]], x.inspections, { empty: 'None yet.' })}</div></div>
+  ${x.versions.length ? `<h2>Cost versions</h2>${tbl([['Scope', 'scope'], ['Version', 'version'], ['Status', v2 => badge(v2.status)], ['By', 'created_by'], ['When', v2 => fdt(v2.created_at)], ['Reason', v2 => E(v2.reason || '')]], x.versions)}` : ''}
+  ${x.audit.length ? `<h2>History</h2>${auditTable(x.audit)}` : ''}`;
+}
+function costBlock(c) {
+  if (!c) return '';
+  const adj = c.adjustment ? `<div class="iss warn"><b>Adjustment pending:</b> ${E(c.adjustment.note)}</div>` : '';
+  const excl = c.excludedPendingExpenses && c.excludedPendingExpenses.length ? `<div class="iss info">Excluded from this approved cost (awaiting Finance): ${c.excludedPendingExpenses.map(x => E(x.id) + ' ' + rs(x.net)).join(', ')}</div>` : '';
+  return adj + excl + `${c.missing && c.missing.length ? `<div class="iss block">Incomplete — missing: ${c.missing.map(E).join('; ')}</div>` : ''}${c.flags && c.flags.length ? `<div class="iss warn">${c.flags.map(E).join('; ')}</div>` : ''}
+  <table><tbody><tr><td>Energy — ${E(c.energy.kind || '')} ${c.energy.litres ? n1(c.energy.litres) + ' L' : ''} ${c.energy.kwh ? n1(c.energy.kwh) + ' kWh' : ''} <div class="note">${E((c.energy.basis || []).join(' · '))}</div></td><td class="r">${rs(c.energy.cost)}</td></tr>
+  <tr><td>Vehicle standard rate ${c.vehicleStandard.rate != null ? rs(c.vehicleStandard.rate) + '/km × ' + n1(c.km) + ' km' : ''} <div class="note">${E(c.kmBasis)} · covers ${E((c.vehicleStandard.components || []).join(', '))}</div></td><td class="r">${rs(c.vehicleStandard.cost)}</td></tr>
+  ${(c.labour || []).map(l => `<tr><td>${E(l.name)} (${E(l.role)}) ${n1(l.hours)} h paid${l.unpaidBreakMin ? ' · ' + Math.round(l.unpaidBreakMin) + ' min unpaid break not costed' : ''}${l.missingAttendanceMin ? ' · <span class="b bad">' + Math.round(l.missingAttendanceMin) + ' min without attendance</span>' : ''} <div class="note">${E(Object.entries(l.activities || {}).map(([a, m]) => a + ' ' + Math.round(m) + ' min').join(' · '))}</div></td><td class="r">${l.total == null ? '<span class="note">rate restricted</span>' : rs(l.total)}</td></tr>`).join('')}
+  ${c.expenses && c.expenses.direct ? c.expenses.direct.map(x => `<tr><td>Direct expense ${E(x.id)} ${E(x.category)}${x.share != null && x.share < 100 ? ` <span class="note">${x.share}% of ${rs(x.expense)} (${E(x.basis)})</span>` : ''}</td><td class="r">${rs(x.net)}</td></tr>`).join('') : ''}${c.expenses && c.expenses.pending && c.expenses.pending.length && c.status === 'Provisional actual' ? c.expenses.pending.map(x => `<tr><td>Pending expense ${E(x.id)} ${E(x.category)} <span class="b warn">provisional</span></td><td class="r">${rs(x.net)}</td></tr>`).join('') : ''}
+  ${c.expenses && c.expenses.excluded && c.expenses.excluded.length ? `<tr><td class="note" colspan="2">Not charged again (already in standard rate / energy model): ${c.expenses.excluded.map(x => E(x.id)).join(', ')}</td></tr>` : ''}
+  <tr><th>Total</th><th class="r">${rs(c.total)}</th></tr></tbody></table>`;
+}
+ACT.runTo = d => ask('Change status to ' + d.to, [{ k: 'reason', l: 'Note (optional)', w: 'w3' }], 'Confirm', b => api('POST', '/api/runs/' + S.run.id + '/transition', { to: d.to, reason: b.reason }), { intro: d.to === 'Dispatched' ? '<p class="note">The server re-runs every mandatory control at dispatch. A vehicle or employee that has become ineligible will block dispatch.</p>' : '' });
+ACT.runCancel = () => ask('Cancel run ' + S.run.id, [{ k: 'reason', l: 'Reason for cancellation', req: true, w: 'w3' }], 'Cancel run', b => api('POST', '/api/runs/' + S.run.id + '/transition', { to: 'Cancelled', reason: b.reason }), { ok: 'Run cancelled; vehicle and staff released.' });
+async function pickResource(kind, role) {
+  const a = await api('GET', '/api/runs/' + S.run.id + '/alternatives' + (role ? '?role=' + encodeURIComponent(role) : '')); const list = (kind === 'vehicle' ? a.vehicles : a.staff).filter(x => !x.assigned && !x.current);
+  const el = list.filter(x => kind === 'vehicle' ? x.eligible : (role === 'Driver' ? x.driverEligible : x.staffEligible)), rest = list.filter(x => !el.includes(x));
+  return el.concat(rest.length ? [{ sep: true }] : [], rest).map(x => x.sep ? ['', '──── not available ────'] : [x.id, (kind === 'vehicle' ? x.id + ' ' + x.reg + ' · ' + x.category + (x.kmToStart != null ? ' · ' + x.kmToStart + ' km' : '') : x.name + ' (' + x.roles.join('/') + ')' + (x.expectedOvertimeMin ? ' · ' + x.expectedOvertimeMin + ' min OT' : '')) + (el.includes(x) ? '' : ' — NOT ELIGIBLE: ' + (kind === 'vehicle' ? x.blocks : role === 'Driver' ? x.driverBlocks : x.staffBlocks).join('; '))]);
+}
+ACT.runVeh = async () => { try { const o = await pickResource('vehicle'); ask('Assign vehicle to ' + S.run.id, [{ k: 'vehicleId', l: 'Vehicle (eligible first)', t: 'select', o, req: true, w: 'w3' }], 'Assign', b => api('POST', '/api/runs/' + S.run.id + '/vehicle', b)); } catch (e) { fail(e); } };
+ACT.runStaff = async () => { const hasDrv = S.run.staff.some(s => s.role === 'Driver' && !s.released_at); try { const o = await pickResource('staff', hasDrv ? 'Funeral assistant' : 'Driver'); ask('Add staff to ' + S.run.id, [{ k: 'role', l: 'Role on run (eligibility shown for: ' + (hasDrv ? 'Funeral assistant' : 'Driver') + ')', t: 'select', o: ['Driver', 'Funeral assistant', 'Team leader', 'Bearer'], v: hasDrv ? 'Funeral assistant' : 'Driver', blank: false }, { k: 'empId', l: 'Employee (eligible first)', t: 'select', o, req: true, w: 'w2' }], 'Assign', b => api('POST', '/api/runs/' + S.run.id + '/staff', b)); } catch (e) { fail(e); } };
+ACT.runRemove = d => ask('Remove ' + empName(d.emp) + ' from ' + S.run.id, [{ k: 'reason', l: 'Reason', req: true, w: 'w3' }], 'Remove', b => api('DELETE', '/api/runs/' + S.run.id + '/staff/' + d.emp, b));
+ACT.runRepEmp = async d => { const s0 = S.run.staff.find(s => s.emp_id === d.emp); try { const o = await pickResource('staff', s0 && s0.role === 'Driver' ? 'Driver' : 'Funeral assistant'); ask('Replace ' + empName(d.emp) + ' on ' + S.run.id, [{ k: 'newEmpId', l: 'Replacement employee', t: 'select', o, req: true, w: 'w2' }, { k: 'reason', l: 'Reason (sickness, incident…)', req: true }], 'Replace', b => api('POST', '/api/runs/' + S.run.id + '/replace-employee', Object.assign(b, { empId: d.emp })), { ok: 'Employee replaced; times are split between the two employees.' }); } catch (e) { fail(e); } };
+ACT.runResched = async () => { const x = S.run; try { const o = await pickResource('vehicle'); ask('Reschedule run ' + x.id, [{ k: 'start', l: 'New planned start', t: 'datetime', v: ES.localIso(x.planned_start), req: true }, { k: 'vehicleId', l: 'Change vehicle (optional)', t: 'select', o }, { k: 'reason', l: 'Reason', req: x.mission.kind === 'Funeral', w: 'w3', help: 'Required for runs that are part of a confirmed funeral.' }], 'Reschedule', b => api('POST', '/api/runs/' + x.id + '/reschedule', b), { ok: 'Rescheduled. Staff must re-acknowledge.' }); } catch (e) { fail(e); } };
+ACT.runReplace = async () => {
+  const x = S.run; try {
+    const a = await api('GET', '/api/runs/' + x.id + '/alternatives?role=Driver'), drv = a.staff.filter(s => !s.assigned).sort((p, q) => q.driverEligible - p.driverEligible);
+    ask('Breakdown or incident — arrange replacement for ' + x.id, [{ k: 'category', l: 'Category', t: 'select', o: ['Breakdown', 'Accident', 'Vehicle damage', 'Delay', 'Other'], v: 'Breakdown', blank: false }, { k: 'reason', l: 'What happened', req: true, w: 'w2' }, { k: 'vehicleId', l: 'Replacement vehicle', t: 'select', o: a.vehicles.filter(v2 => !v2.current).map(v2 => [v2.id, v2.id + ' ' + v2.reg + ' · ' + v2.category + (v2.eligible ? '' : ' — ' + v2.blocks.join('; '))]), req: true }, { k: 'driverId', l: 'Replacement driver', t: 'select', o: drv.map(s => [s.id, s.name + (s.driverEligible ? '' : ' — ' + s.driverBlocks.join('; '))]), req: true }],
+      'Suspend run & create replacement', b => api('POST', '/api/runs/' + x.id + '/replace', b), { intro: '<p class="note">The original run is suspended (not completed). A separate replacement run is created from the breakdown point or last stop, with its own vehicle, team, times and cost. The mission stays open until both runs are resolved.</p>', done: r => { toast('Replacement run ' + r.replacement + ' created and sent for acknowledgement.'); go('#/operations/runs/' + r.replacement); } });
+  } catch (e) { fail(e); }
+};
+ACT.runApprove = () => {
+  const x = S.run; const team = x.staff.filter(s => s.joined_at || s.left_at);
+  ask('Review and approve run ' + x.id, [
+    { t: 'html', html: (x.flags.length ? `<div class="iss warn"><b>Review flags:</b> ${x.flags.map(E).join('; ')}</div>` : '<div class="iss ok">No review flags.</div>') + `<p class="note">Distance basis: ${E(x.distance.basis)} · ${n1(x.distance.km)} km. Approving locks a versioned cost (Approved actual). Missing data blocks approval.</p>` },
+    ...team.flatMap(s => [{ k: 'j_' + s.emp_id, l: s.name + ' — joined', t: 'datetime', v: ES.localIso(s.joined_at || x.actual_start) }, { k: 'l_' + s.emp_id, l: s.name + ' — left', t: 'datetime', v: ES.localIso(s.left_at || x.actual_end || Date.now()) }]),
+    { k: 'note', l: 'Supervisor explanation' + (x.flags.length ? ' (required — flags present)' : ''), t: 'textarea', w: 'w3', req: !!x.flags.length }
+  ], 'Approve run', b => api('POST', '/api/runs/' + x.id + '/approve', { note: b.note, times: team.map(s => ({ emp_id: s.emp_id, joined_at: b['j_' + s.emp_id], left_at: b['l_' + s.emp_id] })) }), { ok: 'Run approved; cost version locked.' });
+};
+ACT.runReapprove = () => ask('Re-approve cost of ' + S.run.id, [{ k: 'reason', l: 'Reason for new cost version', req: true, w: 'w3' }], 'Create new approved version', b => api('POST', '/api/costing/runs/' + S.run.id + '/reapprove', b));
+ACT.runAction = () => {
+  const x = S.run, legs = x.legs.map(l => [l.seq, l.seq + ': ' + l.to_name]), ans = S.ref.inspection.answers;
+  ask('Record progress on behalf of the driver', [
+    { k: 'type', l: 'Action', t: 'select', o: [['readiness', 'Pre-trip inspection / readiness'], ['odometer', 'Odometer reading'], ['start', 'Start run'], ['arrive', 'Arrival at stop'], ['depart', 'Departure from stop'], ['collection', 'Collection (custody)'], ['handover', 'Handover (custody)'], ['complete', 'Complete run (post-trip)'], ['suspend', 'Suspend run']], req: true, blank: false },
+    { k: 'at', l: 'Actual time', t: 'datetime', v: ES.localIso(Date.now()), req: true }, { k: 'reason', l: 'Why recorded in the ERP', req: true, help: 'e.g. driver phone failed; information received by radio' },
+    { k: 'seq', l: 'Stop', t: 'select', o: legs }, { k: 'point', l: 'Odometer point', t: 'select', o: ['start', 'end'] }, { k: 'km', l: 'Odometer km', t: 'number' },
+    { k: 'docRef', l: 'Custody document ref.' }, { k: 'releasingParty', l: 'Releasing party' }, { k: 'receivingParty', l: 'Receiving party' }, { k: 'witnessEmpId', l: 'Witness (team member)', t: 'select', o: x.staff.map(s => [s.emp_id, s.name]) }, { k: 'exception', l: 'Why the ID code was not scanned' },
+    { t: 'html', html: '<h3>Inspection answers (readiness / completion)</h3>' + (S.ref.inspection.pretrip.concat(S.ref.inspection.posttrip.filter(i => !S.ref.inspection.pretrip.includes(i)))).map(i => `<label class="f" style="display:inline-flex;width:240px;margin:0 8px 6px 0">${E(i)}<select name="i_${E(i)}"><option value="">—</option>${ans.map(a => opt(a, T(a))).join('')}</select></label>`).join('') },
+    { k: 'remarks', l: 'Remarks / defects / suspension reason', t: 'textarea', w: 'w3' }
+  ], 'Record', b => {
+    const items = {}; Object.keys(b).filter(k => k.startsWith('i_') && b[k]).forEach(k => items[k.slice(2)] = b[k]);
+    const pl = { readiness: { items, remarks: b.remarks }, odometer: { point: b.point, km: b.km }, arrive: { seq: b.seq }, depart: { seq: b.seq }, collection: { seq: b.seq, docRef: b.docRef, releasingParty: b.releasingParty, receivingParty: b.receivingParty, idMethod: 'Documentary check with witness', witnessEmpId: b.witnessEmpId, exception: b.exception }, complete: { items, remarks: b.remarks }, suspend: { reason: b.remarks, category: 'Other' } };
+    pl.handover = pl.collection; return api('POST', '/api/runs/' + x.id + '/action', { type: b.type, at: b.at, reason: b.reason, payload: pl[b.type] || {} });
+  }, { intro: '<p class="note">Use only when the driver\'s phone is unavailable. The entry is recorded under your name, not as the driver, and appears in the audit trail. Identity verification without a scan requires a witness and an explanation. GPS is never fabricated.</p>' });
+};
+
+/* ======================================================================= MOBILE SYNC EXCEPTIONS */
+PAGES.sync = async v => {
+  const l = await api('GET', '/api/sync-exceptions');
+  v.innerHTML = `<p class="note">Records sent by phones that the server refused (e.g. run cancelled or reassigned before the phone synchronised), or that are waiting for a retry. Nothing is lost: each record is kept here until a supervisor resolves it.</p>` + tbl([['Received', x => fdt(x.received_at)], ['Happened', x => fdt(x.original_at)], ['Employee', x => E(x.name || x.emp_id)], ['Type', 'type'], ['Run', x => x.run_id ? runLink(x.run_id) : '—'], ['Status', x => badge(x.status)], ['Reason', x => E(x.error || x.code || '')], ['Data', x => `<span class="small">${E(JSON.stringify(x.payload).slice(0, 160))}</span>`], ['', x => x.status === 'Rejected' && can('dispatch') && !ro() ? `<button class="btn sm" data-act="syncRes" data-id="${E(x.id)}">Resolve</button>` : '']], l, { empty: 'No sync exceptions.' });
+};
+ACT.syncRes = d => ask('Resolve mobile record', [{ k: 'resolution', l: 'Resolution (what was done with this information)', t: 'textarea', req: true, w: 'w3' }], 'Resolve', b => api('POST', '/api/sync-exceptions/' + d.id + '/resolve', b));
+
+/* ======================================================================= RESOURCE CALENDAR (drag to reschedule) */
+const CAL = { px: 60 };
+PAGES.calendar = async v => {
+  const day = S.calDay || today(), mode = S.calMode || 'vehicles';
+  const d = await api('GET', '/api/calendar?' + qs({ from: day, to: day })); CAL.d = d;
+  const a = d.from, b = d.to, W2 = 24 * CAL.px, x = t => Math.max(0, Math.min(W2, (t - a) / 3600e3 * CAL.px)), now = Date.now();
+  const rows = mode === 'vehicles' ? d.vehicles.map(r => ({ id: r.id, label: `<b>${E(r.id)}</b> ${E(r.reg)}<br><span class="note">${E(r.category)} · ${E(r.power)}</span>${r.blocked || r.status !== 'Active' ? ' ' + badge('Blocked') : ''}`, blocked: r.blocked || r.status !== 'Active', kind: 'vehicle' })) : d.employees.map(e => ({ id: e.id, label: `<b>${E(e.name)}</b><br><span class="note">${E(e.roles.join(', '))}</span>`, kind: 'employee' }));
+  const cls = bk => bk.ref_type === 'work_order' ? 's-mnt' : bk.ref_type === 'charging' ? 's-chg' : ['In Progress'].includes(bk.label.status) ? 's-act' : ['Completed', 'Approved', 'Closed'].includes(bk.label.status) ? 's-done' : ['Awaiting Acknowledgement', 'Suspended'].includes(bk.label.status) ? 's-warn' : 's-plan';
+  const hours = [...Array(24).keys()];
+  v.innerHTML = `<div class="bar"><button class="btn" data-act="calDay" data-n="-1">◀</button><input type="date" id="calD" value="${E(day)}"><button class="btn" data-act="calDay" data-n="1">▶</button><button class="btn" data-act="calDay" data-n="0">Today</button>
+   <div class="chips">${[['vehicles', 'Vehicles'], ['employees', 'Staff']].map(m => `<span class="chip ${m[0] === mode ? 'on' : ''}" data-act="calMode" data-m="${m[0]}">${m[1]}</span>`).join('')}</div>
+   <span class="legend"><span><i class="s-plan" style="border:0"></i>Planned/confirmed</span><span><i class="s-warn"></i>Awaiting ack.</span><span><i class="s-act"></i>In progress</span><span><i class="s-done"></i>Done</span><span><i class="s-mnt"></i>Maintenance</span><span><i class="s-chg"></i>Charging</span>${mode === 'employees' ? '<span><i class="sh"></i>Rostered shift</span>' : ''}</span></div>
+  <p class="note">Drag a run sideways to change its time${mode === 'vehicles' ? ' or onto another vehicle to reassign it' : ' or onto another employee to swap the assignment'}. Every move is validated by the server; refused moves snap back with the reason.</p>
+  <div class="tl"><div class="tlg" style="grid-template-columns:200px ${W2}px"><div class="tlh c0">${mode === 'vehicles' ? 'Vehicle' : 'Employee'}</div><div class="tlh" style="position:sticky">${hours.map(h => `<span class="hr" style="left:${h * CAL.px}px">${String(h).padStart(2, '0')}</span>`).join('')}</div>
+  ${rows.map(r => {
+    const bks = d.bookings.filter(bk => bk.kind === (mode === 'vehicles' ? 'vehicle' : 'employee') && bk.resource === r.id);
+    const sh = mode === 'employees' ? d.shifts.filter(s => s.emp === r.id).map(s => `<div class="sh" style="left:${x(s.a)}px;width:${x(s.b) - x(s.a)}px"></div>`).join('') : '';
+    const lv = mode === 'employees' && d.leave.some(l => l.emp_id === r.id) ? `<div class="bk s-leave" style="left:0;width:${W2}px">On leave</div>` : '';
+    return `<div class="rl">${r.label}</div><div class="row ${r.blocked ? 'blocked' : ''}" data-res="${E(r.id)}">${hours.map(h => `<span class="gl" style="left:${h * CAL.px}px"></span>`).join('')}${sh}${lv}${now > a && now < b ? `<span class="now" style="left:${x(now)}px"></span>` : ''}
+     ${bks.map(bk => `<div class="bk ${cls(bk)}" style="left:${x(bk.start)}px;width:${Math.max(18, x(bk.end) - x(bk.start))}px" title="${E((bk.label.name || '') + ' ' + hm(bk.start) + '–' + hm(bk.end))}" ${bk.ref_type === 'run' && !['In Progress', 'Completed', 'Approved', 'Closed', 'Suspended'].includes(bk.label.status) && can('dispatch') && !ro() ? `data-drag="${E(bk.ref_id)}" data-start="${bk.start}"` : bk.ref_type === 'run' ? `data-open="${E(bk.ref_id)}"` : ''}><b>${E(bk.ref_type === 'run' ? bk.ref_id : bk.label.name || bk.ref_type)}</b><br>${hm(bk.start)}–${hm(bk.end)} ${E(bk.ref_type === 'run' ? (bk.label.case_id || bk.label.name || '') : '')}</div>`).join('')}</div>`;
+  }).join('')}</div></div>`;
+  $('#calD').onchange = e => { S.calDay = e.target.value; render(); };
+  const first = d.bookings.length ? Math.min(...d.bookings.map(bk => bk.start)) : a + 7 * 3600e3; $('.tl').scrollLeft = Math.max(0, x(now > a && now < b ? now - 2 * 3600e3 : first) - 40);
+  wireDrag(v, mode);
+};
+ACT.calDay = d => { S.calDay = +d.n === 0 ? today() : addD(S.calDay || today(), +d.n); render(); };
+ACT.calMode = d => { S.calMode = d.m; render(); };
+function wireDrag(v, mode) {
+  v.querySelectorAll('[data-open]').forEach(el => el.onclick = () => go('#/operations/runs/' + el.dataset.open));
+  v.querySelectorAll('[data-drag]').forEach(el => {
+    el.addEventListener('pointerdown', ev => {
+      ev.preventDefault(); el.setPointerCapture(ev.pointerId); const x0 = ev.clientX, left0 = parseFloat(el.style.left), row0 = el.parentElement; let moved = false, target = row0;
+      el.classList.add('drag'); S.noLive = true;
+      const mv = e2 => { const dx = e2.clientX - x0; if (Math.abs(dx) > 3) moved = true; el.style.left = Math.round((left0 + dx) / (CAL.px / 4)) * (CAL.px / 4) + 'px'; const under = document.elementsFromPoint(e2.clientX, e2.clientY).find(n => n.classList && n.classList.contains('row')); if (under && under !== target) { target.style.outline = ''; target = under; if (target !== row0) target.style.outline = '2px dashed var(--navy)'; else target.style.outline = ''; } };
+      const up = async () => {
+        el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.classList.remove('drag'); target.style.outline = ''; S.noLive = false;
+        if (!moved && target === row0) { go('#/operations/runs/' + el.dataset.drag); return; }
+        const start = CAL.d.from + parseFloat(el.style.left) / CAL.px * 3600e3, body = { start: ES.localIso(start), source: 'calendar' };
+        if (target !== row0) { if (mode === 'vehicles') body.vehicleId = target.dataset.res; else { body.fromEmp = row0.dataset.res; body.toEmp = target.dataset.res; } }
+        const runId = el.dataset.drag, needReason = true;
+        ask('Confirm change to run ' + runId, [{ t: 'html', html: `<p>New start ${E(body.start.replace('T', ' '))}${body.vehicleId ? ' · vehicle ' + E(body.vehicleId) : ''}${body.toEmp ? ' · ' + E(empName(body.fromEmp)) + ' → ' + E(empName(body.toEmp)) : ''}</p>` }, { k: 'reason', l: 'Reason for the change', req: needReason, w: 'w3' }], 'Apply change', b => api('POST', '/api/runs/' + runId + '/reschedule', Object.assign(body, b)), { ok: 'Run updated. Affected staff must re-acknowledge.', done: () => { toast('Run updated. Staff notified to re-acknowledge.'); refresh(); } });
+        $('#modal').addEventListener('click', e => { if (e.target.dataset && e.target.dataset.act === 'closeModal') refresh(); }, { once: true });
+      };
+      el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
+    });
+  });
+}
+
+/* ======================================================================= LIVE TRACKING (schematic map from real positions) */
+PAGES.tracking = async v => {
+  const d = await api('GET', '/api/tracking'); const pts = d.geofences.concat(d.vehicles.filter(x => x.position && x.position.lat != null).map(x => x.position));
+  const lat = pts.map(p => p.lat), lng = pts.map(p => p.lng), la0 = Math.min(...lat) - 0.03, la1 = Math.max(...lat) + 0.03, lo0 = Math.min(...lng) - 0.03, lo1 = Math.max(...lng) + 0.03;
+  const W2 = 900, H = Math.round(W2 * (la1 - la0) / (lo1 - lo0)), X = g => (g - lo0) / (lo1 - lo0) * W2, Y = g => H - (g - la0) / (la1 - la0) * H;
+  const col = k => ({ 'GPS live': '#1d7a46', 'GPS stale': '#9a5b00', 'Manual confirmation': '#5a6577' }[k] || '#5a6577');
+  v.innerHTML = `<p class="note">Positions come only from the assigned driver's primary device while a run is in progress (live = received in the last 3 minutes). Where no GPS exists the last manually confirmed location is shown and labelled. Nothing is simulated.</p>
+  <div class="grid g2"><div class="mapw"><svg viewBox="0 0 ${W2} ${H}" role="img" aria-label="Vehicle positions">
+   ${d.geofences.map(g => `<g><circle cx="${X(g.lng)}" cy="${Y(g.lat)}" r="4" fill="#9fb0c8"/><text x="${X(g.lng) + 6}" y="${Y(g.lat) + 4}" font-size="11" fill="#5a6577">${E(g.name)}</text></g>`).join('')}
+   ${d.vehicles.filter(x => x.position && x.position.lat != null).map(x => `<g><circle cx="${X(x.position.lng)}" cy="${Y(x.position.lat)}" r="9" fill="${col(x.position.kind)}" stroke="#fff" stroke-width="2"/><text x="${X(x.position.lng) + 12}" y="${Y(x.position.lat) - 8}" font-size="13" font-weight="700" fill="#10264a">${E(x.id)}</text></g>`).join('')}</svg></div>
+  <div>${tbl([['Vehicle', x => vehLink(x.id)], ['Run', x => x.run ? runLink(x.run.id) : '—'], ['Position', x => x.position ? badge(x.position.kind) : '—'], ['Last update', x => x.position && x.position.at ? ES.ago(x.position.at) + ' ago' : '—'], ['Where', x => E(x.position && (x.position.src) || '—')]], d.vehicles)}</div></div>`;
+};
+
+window.addEventListener("DOMContentLoaded", boot);
