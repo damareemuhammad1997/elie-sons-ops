@@ -161,6 +161,7 @@ window.Flowers3D = (function () {
   }
   function fit(camera, obj, controls) { const box = new THREE.Box3().setFromObject(obj), c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3()), r = sz.length() / 2, flat = sz.y < sz.x * 0.5; const dir = new THREE.Vector3(0.12, flat ? 0.5 : 0.16, 1).normalize(), fov = Math.min(camera.fov, camera.fov * camera.aspect), dist = r / Math.sin(fov * Math.PI / 360) * 0.92; camera.position.copy(c).add(dir.multiplyScalar(dist)); camera.near = r / 50; camera.far = r * 40; camera.updateProjectionMatrix(); camera.lookAt(c); if (controls) { controls.target.copy(c); controls.update(); } }
   async function model(product, fetchFile) {
+    if (product.model_url) { const gltf = await new Promise((res, rej) => new THREE.GLTFLoader().load(product.model_url, res, undefined, rej)); return gltf.scene; }
     if (product.model_file_id && fetchFile) {
       const blob = await fetchFile(product.model_file_id), url = URL.createObjectURL(blob);
       try { const gltf = await new Promise((res, rej) => new THREE.GLTFLoader().load(url, res, undefined, rej)); return gltf.scene; } finally { setTimeout(() => URL.revokeObjectURL(url), 5000); }
@@ -181,7 +182,7 @@ window.Flowers3D = (function () {
   let thumbR = null; const thumbs = {};
   /** Still image of the model (cached), for the catalogue cards. */
   async function thumb(product, opts) {
-    opts = opts || {}; const key = (product.id || '') + '|' + (product.model_file_id || '') + '|' + JSON.stringify(product.visual || {});
+    opts = opts || {}; const key = (product.id || '') + '|' + (product.model_file_id || product.model_url || '') + '|' + JSON.stringify(product.visual || {});
     if (thumbs[key]) return thumbs[key];
     await load();
     if (!thumbR) { thumbR = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); thumbR.setPixelRatio(2); thumbR.setSize(300, 240); thumbR.outputEncoding = THREE.sRGBEncoding; }
