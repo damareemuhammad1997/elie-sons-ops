@@ -488,17 +488,30 @@ r('POST', '/api/notifications/:id/:act', (ctx, q, b, req, p) => { const n = D.on
 r('GET', '/api/notifications-log', (ctx, q) => { ctx.need(P.AUDIT); return D.all('SELECT n.*, u.username FROM notifications n LEFT JOIN users u ON u.id=n.user_id ORDER BY created DESC LIMIT 500').map(n => Object.assign(n, { delivery: D.J(n.delivery, []) })); });
 
 /* ---------- mobile ---------- */
-r('GET', '/api/mobile/home', ctx => {
-  ctx.need(P.MOBILE); const emp = ctx.empId, now = Date.now();
+/* An administrator's account is not an employee's: it may open the phone app read-only "as" a field employee to see their screens.
+   Actions stay impossible: phone events, GPS and timesheet changes require the signed-in account's own employee (NO_EMPLOYEE). */
+const FIELD_ROLES = Object.keys(A.ROLES).filter(k => A.ROLES[k].perms.includes(P.MOBILE) && !A.ROLES[k].perms.includes(P.CASE_R));
+function asEmp(ctx, q) {
+  if (!q.as || ctx.empId) return ctx.empId;
+  if (!ctx.can(P.USERS)) throw new AppError(403, 'VIEW_AS_NOT_AUTHORISED', 'Only an administrator can view the phone app as an employee.');
+  const e = D.one('SELECT id, branch_id FROM employees WHERE id=?', String(q.as)); if (!e) throw new AppError(404, 'NOT_FOUND', 'Employee'); ctx.scope(e.branch_id); return e.id;
+}
+r('GET', '/api/mobile/people', ctx => {
+  ctx.need(P.USERS); const now = Date.now();
+  return D.all(`SELECT e.id, e.name, e.position, e.branch_id, u.username, u.role FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.active=1 AND u.role IN (${FIELD_ROLES.map(() => '?').join(',')}) ORDER BY e.name`, ...FIELD_ROLES)
+    .filter(x => ctx.inScope(x.branch_id)).map(x => Object.assign(x, { runs: D.one(`SELECT COUNT(*) n FROM run_staff s JOIN runs r ON r.id=s.run_id WHERE s.emp_id=? AND s.released_at IS NULL AND r.status NOT IN ('Draft','Planned','Completed','Approved','Closed','Cancelled') AND r.planned_start < ?`, x.id, now + 7 * 86400000).n }));
+});
+r('GET', '/api/mobile/home', (ctx, q) => {
+  ctx.need(P.MOBILE); const emp = asEmp(ctx, q), now = Date.now();
   const runs = D.all(`SELECT r.*, s.role my_role, s.ack_at, s.joined_at, s.left_at, s.released_at, m.case_id, m.name mission, m.priority FROM run_staff s JOIN runs r ON r.id=s.run_id JOIN missions m ON m.id=r.mission_id
     WHERE s.emp_id=? AND r.status NOT IN ('Draft','Planned') AND (r.status IN ('In Progress','Suspended') OR r.planned_end > ? - 43200000) AND r.planned_start < ? + 7*86400000 ORDER BY r.planned_start`, emp, now, now).map(x => { const o = runOut(ctx, x); o.my = { role: x.my_role, ack_at: x.ack_at, joined_at: x.joined_at, left_at: x.left_at, released_at: x.released_at }; o.case_id = x.case_id; o.mission = x.mission; o.priority = x.priority; return o; });
   const att = D.one('SELECT * FROM attendance WHERE emp_id=? AND clock_out IS NULL', emp), brk = att && D.one('SELECT * FROM breaks WHERE attendance_id=? AND end IS NULL', att.id);
   const today = T.timesheet(emp, ymd(now), ymd(now))[0];
-  return { employee: D.one('SELECT id, name, position, roles, licence_exp FROM employees WHERE id=?', emp), runs, attendance: att, onBreak: !!brk, today: today ? { paidMin: today.paidMin, normal: today.cost.normal, overtime: today.cost.ot + today.cost.rest + today.cost.rest_ot + today.cost.ph + today.cost.ph_ot } : null, unread: D.one('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', ctx.user.id).n, rejected: D.all("SELECT id, type, run_id, code, error, original_at FROM events WHERE emp_id=? AND status='Rejected' AND resolved_by IS NULL ORDER BY original_at DESC LIMIT 20", emp), dispatcherPhone: D.setting('dispatcher_phone', ''), device: ctx.device, serverTime: now, sfrCases: IN.sfrCases(emp) };
+  return { employee: D.one('SELECT id, name, position, roles, licence_exp FROM employees WHERE id=?', emp), runs, attendance: att, onBreak: !!brk, today: today ? { paidMin: today.paidMin, normal: today.cost.normal, overtime: today.cost.ot + today.cost.rest + today.cost.rest_ot + today.cost.ph + today.cost.ph_ot } : null, unread: D.one('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', ctx.user.id).n, rejected: D.all("SELECT id, type, run_id, code, error, original_at FROM events WHERE emp_id=? AND status='Rejected' AND resolved_by IS NULL ORDER BY original_at DESC LIMIT 20", emp), dispatcherPhone: D.setting('dispatcher_phone', ''), device: ctx.device, serverTime: now, sfrCases: IN.sfrCases(emp), viewOnly: emp !== ctx.empId };
 });
 r('POST', '/api/mobile/events', (ctx, q, b) => { ctx.need(P.MOBILE); const res = EV.processBatch(ctx, b.events, b.device_now); return { results: res, serverTime: Date.now() }; });
 r('POST', '/api/mobile/gps', (ctx, q, b) => { ctx.need(P.MOBILE); return EV.gps(ctx, b); });
-r('GET', '/api/mobile/timesheet', (ctx, q) => { ctx.need(P.MOBILE); const to = ymd(Date.now()), from = addDays(to, -13); return T.timesheet(ctx.empId, from, to).map(d => ({ date: d.date, paidMin: d.paidMin, normal: d.cost.normal, overtime: d.cost.ot + d.cost.rest + d.cost.rest_ot + d.cost.ph + d.cost.ph_ot, night: d.cost.night, breaksMin: d.breaksMin, status: d.status, flags: d.flags, attendance: d.attendance })); });
+r('GET', '/api/mobile/timesheet', (ctx, q) => { ctx.need(P.MOBILE); const to = ymd(Date.now()), from = addDays(to, -13); return T.timesheet(asEmp(ctx, q), from, to).map(d => ({ date: d.date, paidMin: d.paidMin, normal: d.cost.normal, overtime: d.cost.ot + d.cost.rest + d.cost.rest_ot + d.cost.ph + d.cost.ph_ot, night: d.cost.night, breaksMin: d.breaksMin, status: d.status, flags: d.flags, attendance: d.attendance })); });
 r('GET', '/api/push/key', () => ({ publicKey: push.keys(D.dataDir).publicKey }));
 r('POST', '/api/push/subscribe', (ctx, q, b) => { if (!ctx.device) throw new AppError(400, 'NO_DEVICE', 'Push is registered per mobile device.'); const s = b.subscription; if (!s || !s.endpoint || !s.keys || !s.keys.p256dh || !s.keys.auth || !/^https:\/\//.test(s.endpoint)) throw new AppError(400, 'INVALID', 'Invalid push subscription'); D.run('UPDATE devices SET push_sub=? WHERE id=?', JSON.stringify({ endpoint: s.endpoint, keys: s.keys }), ctx.device); D.audit(ctx, 'Device', ctx.device, 'Push notifications registered'); return { ok: true }; });
 

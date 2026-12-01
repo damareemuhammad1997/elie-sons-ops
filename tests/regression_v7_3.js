@@ -407,6 +407,21 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: log.join('|') === want, actual: log.join('; ') };
   });
 
+  await test('V73-32', 'Administrator views the phone app read-only as a field employee; cannot act for them; others cannot view as', async () => {
+    const r = await anon('POST', '/api/auth/login', { username: 'admin', password: PW, kind: 'mobile', deviceLabel: 'UAT admin phone' }), adm = client(r.token), log = [];
+    const people = await adm('GET', '/api/mobile/people'), drv = people.find(x => x.role === 'Driver'), sfr = people.find(x => x.role === 'SFR');
+    log.push('people ' + (people.length > 3) + ' only field roles ' + people.every(x => ['Driver', 'Funeral Assistant', 'Team Leader', 'SFR'].includes(x.role)) + ' sfr listed ' + !!sfr);
+    const own = await adm('GET', '/api/mobile/home'), h = await adm('GET', '/api/mobile/home?as=' + drv.id), ts = await adm('GET', '/api/mobile/timesheet?as=' + drv.id), hs = await adm('GET', '/api/mobile/home?as=' + sfr.id);
+    log.push('own empty ' + (own.employee === null) + ' as driver ' + (h.employee.id === drv.id) + ' viewOnly ' + h.viewOnly + ' timesheet ' + Array.isArray(ts) + ' sfr cases ' + Array.isArray(hs.sfrCases));
+    const act = await refuse(adm('POST', '/api/mobile/events', { events: [{ id: eid(), type: 'clock_in', emp_id: drv.id, device_id: r.deviceId, original_at: Date.now(), payload: {} }] }));
+    const res = act.ok ? (act.r.results[0] || {}).code || (act.r.results[0] || {}).status : act.code;
+    const d = await M('ravi'), other = await refuse(d.api('GET', '/api/mobile/home?as=' + sfr.id)), list = await refuse(d.api('GET', '/api/mobile/people'));
+    const exec = await refuse((await E('exec'))('GET', '/api/mobile/people'));
+    log.push('admin acts ' + res + ' driver as other ' + (other.ok ? other.r.employee.id === d.emp : other.code) + ' driver lists ' + list.code + ' exec lists ' + exec.code);
+    const want = 'people true only field roles true sfr listed true|own empty true as driver true viewOnly true timesheet true sfr cases true|admin acts NO_EMPLOYEE driver as other true driver lists FORBIDDEN exec lists FORBIDDEN';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

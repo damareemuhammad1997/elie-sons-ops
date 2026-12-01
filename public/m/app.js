@@ -14,6 +14,12 @@ const curHash = () => EMB ? vhash : (location.hash || '#home');
 function go(h) { if (EMB) { vhash = h; const sc = ROOT.querySelector('.mscroll'); if (sc) sc.scrollTop = 0; render(); } else location.hash = h; }
 const S = { token: null, deviceId: null, me: null, home: null, runs: {}, queue: [], online: navigator.onLine, gps: null, route: 'home' };
 const ACT = {};
+/* Administrators: read-only "view as" — see a field employee's phone screens without acting for them (the server refuses their actions too). */
+const viewing = () => !!(S.me && S.me.viewAs);
+const canViewAs = () => !!(S.me && (S.me.viewAs || (!S.me.employee && (S.me.perms || []).includes('users.admin'))));
+const asQ = () => viewing() ? '?as=' + encodeURIComponent(S.me.employee.id) : '';
+const VIEW_ONLY = 'View only: an administrator cannot act for an employee.';
+const VIEW_BLOCK = new Set(['sfr', 'ev', 'clockOut', 'step', 'incident', 'sos', 'battery', 'corr', 'dismiss']);
 
 /* ---------------- encrypted local store (IndexedDB + WebCrypto) ---------------- */
 const DB = window.__FC_DB__ = (() => {
@@ -49,6 +55,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 
 /* ---------------- event queue: enqueue → encrypted store → sync → delete on confirmation ---------------- */
 async function enqueue(type, runId, payload, opts) {
+  if (viewing()) { toast(VIEW_ONLY, true); return null; }
   const ev = { id: uid(), type, run_id: runId || null, emp_id: S.me.employee.id, device_id: S.deviceId, original_at: Date.now(), payload: payload || {} };
   await DB.put('queue', ev.id, ev, { status: 'Pending', attempts: 0, original_at: ev.original_at, type, run_id: ev.run_id });
   await loadQueue(); render(); sync();
@@ -153,6 +160,27 @@ function loginView(msg) {
     } catch (e) { $('#le').textContent = e.network ? 'No connection — signing in requires a network connection.' : e.message; $('#le').hidden = false; }
   };
 }
+function viewBanner() {
+  const b = $('#viewas'); if (!b) return; b.hidden = !viewing();
+  if (viewing()) b.innerHTML = `<span>👁 Viewing <b>${E(S.me.employee.name)}</b>'s phone · read-only</span><button class="btn sm" data-act="viewAs" type="button">Change</button>`;
+}
+async function pickView() {
+  $('#tabs').hidden = true; const b = $('#viewas'); if (b) b.hidden = true;
+  $('#v').innerHTML = `<h1>View the phone app as…</h1><p class="muted">Loading…</p>`;
+  let l; try { l = await api('GET', '/api/mobile/people'); } catch (e) { $('#v').innerHTML = `<h1>View the phone app as…</h1><div class="iss warn">${E(e.network ? 'Choosing an employee needs a connection.' : e.message)}</div><button class="btn" data-act="logout">${T('Sign out')}</button>`; return; }
+  const by = {}; l.forEach(x => (by[x.role] = by[x.role] || []).push(x));
+  $('#v').innerHTML = `<h1>View the phone app as…</h1>
+  <p class="note">You are signed in as <b>${E(S.me.username)}</b> (${E(S.me.role)}). Choose a driver, funeral assistant, team leader or SFR to see their phone exactly as they see it: assignments, runs, SFR visits and timesheet. Read-only — you cannot act for them.</p>
+  ${Object.keys(by).sort().map(r => `<h2>${E(r)}</h2>` + by[r].map(x => `<button class="card pick" type="button" data-act="viewAs" data-id="${E(x.id)}" data-name="${E(x.name)}"><b>${E(x.name)}</b><span class="note">${E(x.position || '')} · ${E(x.username)}${x.runs ? ' · ' + x.runs + ' run' + (x.runs > 1 ? 's' : '') + ' this week' : ''}</span></button>`).join('')).join('') || '<p class="muted">No field employees with an account.</p>'}
+  <button class="btn" style="margin-top:14px" data-act="logout">${T('Sign out')}</button>`;
+}
+ACT.viewAs = async d => {
+  stopTracking(); S.home = null; S.runs = {}; S.queue = [];
+  if (d.id) { S.me.employee = { id: d.id, name: d.name }; S.me.viewAs = true; } else { S.me.employee = null; S.me.viewAs = false; }
+  await saveSession(); if (!d.id) return pickView();
+  if (EMB) vhash = '#home'; else history.replaceState(null, '', '#home');
+  start();
+};
 function deviceLabel() { const ua = navigator.userAgent; return (/iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android phone' : /iPad/.test(ua) ? 'iPad' : 'Browser') + ' · ' + new Date().toISOString().slice(0, 10); }
 function passwordView(forced) {
   $('#v').innerHTML = `<h1>Change password</h1>${forced ? '<p class="iss warn">Your temporary password must be changed now.</p>' : ''}<form id="pf"><label class="f">Current password</label><input name="c" type="password" required><label class="f">New password (10+ characters, upper, lower, digit)</label><input name="n" type="password" required><p class="iss bad" id="pe" hidden></p><button class="btn pri" style="margin-top:12px">Change password</button></form>`;
@@ -189,7 +217,7 @@ async function enablePush() {
 /* ---------------- data ---------------- */
 async function refresh(quiet) {
   try {
-    const h = await api('GET', '/api/mobile/home'); S.home = h; S.online = true; await DB.put('kv', 'home:' + S.me.employee.id, h);
+    const h = await api('GET', '/api/mobile/home' + asQ()); S.home = h; S.online = true; await DB.put('kv', 'home:' + S.me.employee.id, h);
     const cur = h.runs.filter(r => ['Confirmed', 'Dispatched', 'In Progress', 'Suspended'].includes(r.status));
     for (const r of cur) { try { S.runs[r.id] = await api('GET', '/api/runs/' + r.id); await DB.put('kv', 'run:' + S.me.employee.id + ':' + r.id, S.runs[r.id]); } catch (e) { } }
     manageTracking();
@@ -197,6 +225,7 @@ async function refresh(quiet) {
   netBadge(); if (!quiet) render();
 }
 function manageTracking() {
+  if (viewing()) { if (S.gps) stopTracking(); return; }
   const mine = S.home.runs.find(r => r.status === 'In Progress' && r.primary_device === S.deviceId && r.my.role === 'Driver' && !r.my.released_at);
   if (mine) startTracking(mine.id); else if (S.gps && !queued(S.gps.run, 'start')) stopTracking();
 }
@@ -246,7 +275,7 @@ function render() {
   const r = curHash().slice(1).split('/'); S.route = r[0] || 'home';
   ROOT.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === S.route || (S.route === 'run' && a.dataset.t === 'runs')));
   ROOT.querySelectorAll('[data-i]').forEach(b => b.textContent = T(b.dataset.i));
-  $('#tabs').hidden = false;
+  $('#tabs').hidden = false; viewBanner();
   const fn = { home: homeView, runs: runsView, run: () => runView(r[1]), time: timeView, more: moreView, queue: queueView, notifications: notifView, expense: expenseView }[S.route] || homeView;
   if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && $('#v').contains(document.activeElement)) return; // never re-render under the user's typing
   fn();
@@ -435,7 +464,7 @@ ACT.battery = d => { sheet('Battery level', `<form id="bf"><label class="f">Batt
 /* ---------------- timesheet, notifications, more, queue ---------------- */
 async function timeView() {
   $('#v').innerHTML = `<h1>${T('Timesheet')}</h1><p class="muted">Loading…</p>`;
-  let l; try { l = await api('GET', '/api/mobile/timesheet'); } catch (e) { $('#v').innerHTML = `<h1>${T('Timesheet')}</h1><div class="iss warn">${E(e.network ? 'The timesheet needs a connection.' : e.message)}</div>`; return; }
+  let l; try { l = await api('GET', '/api/mobile/timesheet' + asQ()); } catch (e) { $('#v').innerHTML = `<h1>${T('Timesheet')}</h1><div class="iss warn">${E(e.network ? 'The timesheet needs a connection.' : e.message)}</div>`; return; }
   $('#v').innerHTML = `<h1>${T('Timesheet')}</h1><p class="note">Last 14 days. Hours are calculated by the company system from your clock-in/out, schedule, rest days and public holidays.</p>` + l.slice().reverse().map(d => `<div class="card"><div class="row" style="justify-content:space-between"><b>${fd(d.date)}</b>${badge(d.status)}</div><div class="small">${d.attendance.map(a => hm(a.in) + '–' + (a.out ? hm(a.out) : '…')).join(', ') || 'No attendance'}</div><div class="small">Paid ${ES.dur(d.paidMin)} · normal ${ES.dur(d.normal)} · overtime ${ES.dur(d.overtime)}${d.night ? ' · night ' + ES.dur(d.night) : ''} · breaks ${ES.dur(d.breaksMin)}</div>${d.flags.map(f => `<div class="iss warn">${E(f)}</div>`).join('')}${d.attendance.length && !['HR approved', 'Exported'].includes(d.status) ? `<button class="btn sm" data-act="corr" data-d="${d.date}">Request correction</button>` : ''}</div>`).join('');
 }
 ACT.corr = d => { sheet('Request correction · ' + fd(d.d), `<form id="crf"><label class="f">What is wrong and the correct times</label><textarea name="t" required></textarea><button class="btn pri" style="margin-top:10px">Send to supervisor</button></form>`); $('#crf').onsubmit = async e => { e.preventDefault(); await enqueue('correction', null, { date: d.d, text: e.target.t.value }); closeSheet(); }; };
@@ -500,12 +529,14 @@ function expenseView() {
 }
 
 /* ---------------- events, real-time, start ---------------- */
-ROOT.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]'); if (EMB && a) { e.preventDefault(); go(a.getAttribute('href')); return; } const t = e.target.closest('[data-act]'); if (!t) { if (e.target.id === 'sheet') closeSheet(); return; } const fn = ACT[t.dataset.act]; if (fn) { e.preventDefault(); fn(t.dataset, t); } });
+ROOT.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]'); if (EMB && a) { e.preventDefault(); go(a.getAttribute('href')); return; } const t = e.target.closest('[data-act]'); if (!t) { if (e.target.id === 'sheet') closeSheet(); return; } const fn = ACT[t.dataset.act]; if (fn) { e.preventDefault(); if (viewing() && VIEW_BLOCK.has(t.dataset.act)) return toast(VIEW_ONLY, true); fn(t.dataset, t); } });
+ROOT.addEventListener('submit', e => { if (viewing() && e.target.id !== 'pf') { e.preventDefault(); e.stopImmediatePropagation(); toast(VIEW_ONLY, true); } }, true);
 let es;
 function stream() { if (es) es.close(); es = new EventSource('/api/stream?token=' + encodeURIComponent(S.token)); es.onmessage = m => { let d; try { d = JSON.parse(m.data); } catch (x) { return; } if (d.type === 'notification') toast('New notification'); clearTimeout(stream.t); stream.t = setTimeout(() => refresh(true).then(render), 500); }; }
 async function start() {
   if (S.me && S.me.mustChange) return passwordView(true);
   if (!(await gate())) return;
+  if (canViewAs() && !S.me.employee) return pickView();
   await loadQueue(); S.home = S.home || ((await DB.get('kv', 'home:' + S.me.employee.id)) || {}).v || null;
   for (const k of (S.home ? S.home.runs : [])) { const c = await DB.get('kv', 'run:' + S.me.employee.id + ':' + k.id); if (c) S.runs[k.id] = c.v; }
   await refresh(true);
