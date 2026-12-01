@@ -37,6 +37,9 @@ function checkCase(cs, now, o) {
   if (cs.contract_no && !D.one('SELECT no FROM contracts WHERE no=?', String(cs.contract_no))) throw new AppError(400, 'CONTRACT_NOT_FOUND', 'Contract ' + cs.contract_no + ' was not found in the contract system.');
   [['deceased', 200], ['contact', 500], ['instructions', 2000]].forEach(([k, n]) => { if (cs[k] != null && String(cs[k]).length > n) throw new AppError(400, 'TOO_LONG', k[0].toUpperCase() + k.slice(1) + ' is too long (maximum ' + n + ' characters).'); });
 }
+/* Minutes from the run's planned start (preparation, then driving and waiting) until it arrives at `dest`; null if it never goes there. */
+function minutesToReach(legs, dest, prep) { let t = prep; for (const l of legs) { t += F.legEst(l.from_loc, l.to_loc).min; if (l.to_loc === dest) return t; t += l.wait_min || 0; } return null; }
+const ceremonyBuffer = () => +D.setting('ceremony_buffer_min', 15); // cortège vehicles are in place this long before the ceremony starts
 /** Build the proposed operation (missions → runs → legs) from a template and the case details. */
 function generate(templateId, cs, opts) {
   opts = opts || {}; const t = D.one('SELECT * FROM templates WHERE id=? AND active=1', templateId); if (!t) throw new AppError(400, 'TEMPLATE', 'Unknown template');
@@ -49,12 +52,13 @@ function generate(templateId, cs, opts) {
   for (const md of def.missions) {
     if (md.needs && md.needs.some(k => !P[k])) continue;
     const anchor = md.anchor === 'funeral' ? funeralAt : collectAt; if (md.anchor === 'funeral' && !funeralAt) continue;
-    const runs = md.runs.map((rd, i) => ({
-      role: rd.role, required_categories: rd.cats, required_staff: rd.staff, passengers: rd.passengers || 0, prep_min: rd.prep || 15, clean_min: rd.clean || 20,
-      planned_start: localIso(anchor + (rd.offset || 0) * MIN), optional: !!rd.optional,
-      legs: rd.legs.map(l => ({ from_loc: P[l[0]] || l[0], to_loc: P[l[1]] || l[1], wait_min: (l[2] || {}).wait || 0, needs_collection: !!(l[2] || {}).collect, needs_handover: !!(l[2] || {}).handover })).filter(l => l.from_loc && l.to_loc && l.from_loc !== l.to_loc),
-      vehicle_id: null, staff: []
-    })).filter(r => r.legs.length);
+    const runs = md.runs.map((rd, i) => {
+      const legs = rd.legs.map(l => ({ from_loc: P[l[0]] || l[0], to_loc: P[l[1]] || l[1], wait_min: (l[2] || {}).wait || 0, needs_collection: !!(l[2] || {}).collect, needs_handover: !!(l[2] || {}).handover })).filter(l => l.from_loc && l.to_loc && l.from_loc !== l.to_loc);
+      const prep = rd.prep || 15; let start = anchor + (rd.offset || 0) * MIN;
+      // cortège: the template's offset is a minimum lead time; the run starts early enough to reach the ceremony before it begins
+      if (md.anchor === 'funeral' && P.$ceremony) { const toCer = minutesToReach(legs, P.$ceremony, prep); if (toCer != null) start = Math.min(start, Math.floor((funeralAt - (ceremonyBuffer() + toCer) * MIN) / (5 * MIN)) * 5 * MIN); }
+      return { role: rd.role, required_categories: rd.cats, required_staff: rd.staff, passengers: rd.passengers || 0, prep_min: prep, clean_min: rd.clean || 20, planned_start: localIso(start), optional: !!rd.optional, legs, vehicle_id: null, staff: [] };
+    }).filter(r => r.legs.length);
     missions.push({ kind: md.kind, name: md.name, priority: md.priority || (def.emergency ? 'Emergency' : 'Normal'), runs });
   }
   return { template: t.id, service_type: t.service_type, budget: t.budget, missions };
@@ -303,4 +307,4 @@ function closeMission(ctx, missionId, note) {
     if (m.case_id) O.caseStatus(m.case_id, ctx); sse.change('mission', missionId); return { ok: true };
   });
 }
-module.exports = { checkCase, generate, preview, commit, insertOperation, alternatives, assignVehicle, assignStaff, removeStaff, reschedule, replaceRun, replaceEmployee, approveRun, closeMission, runSummary, nearestBase, reAck };
+module.exports = { minutesToReach, ceremonyBuffer, checkCase, generate, preview, commit, insertOperation, alternatives, assignVehicle, assignStaff, removeStaff, reschedule, replaceRun, replaceEmployee, approveRun, closeMission, runSummary, nearestBase, reAck };

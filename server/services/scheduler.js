@@ -53,10 +53,11 @@ function overruns(now) {
   for (const r of D.all("SELECT * FROM runs WHERE status='In Progress' AND planned_end < ?", now)) {
     // extend this run's commitment and detect which later bookings are affected
     const newEnd = now + 15 * MIN;
-    const affectedV = r.vehicle_id ? O.conflictsFor('vehicle', r.vehicle_id, r.planned_end, newEnd + r.clean_min * MIN, r.id) : [];
+    const affectedV = r.vehicle_id ? O.conflictsFor('vehicle', r.vehicle_id, Math.max(r.planned_end, r.expected_end || 0), newEnd + r.clean_min * MIN, r.id) : [];
     const staff = D.all('SELECT * FROM run_staff WHERE run_id=? AND released_at IS NULL AND left_at IS NULL', r.id);
-    const affectedE = staff.flatMap(s => O.conflictsFor('employee', s.emp_id, r.planned_end, newEnd + r.clean_min * MIN, r.id).map(c => Object.assign(c, { emp: s.emp_id })));
-    try { D.tx(() => { D.update('runs', r.id, { planned_end: newEnd }); O.syncBookings(r.id); }); } catch (e) { /* conflict: keep original commitment, report impact */ }
+    const affectedE = staff.flatMap(s => O.conflictsFor('employee', s.emp_id, Math.max(r.planned_end, r.expected_end || 0), newEnd + r.clean_min * MIN, r.id).map(c => Object.assign(c, { emp: s.emp_id })));
+    // the planned end is kept (reports and the dashboard measure lateness against it); only the projected end and the bookings move
+    try { D.tx(() => { D.update('runs', r.id, { expected_end: newEnd }); O.syncBookings(r.id); }); } catch (e) { /* conflict: keep original commitment, report impact */ }
     const late = Math.round((now - r.planned_end) / MIN);
     if (late >= 15 && once('late:' + r.id + ':' + Math.floor(late / 60))) { n++; N.notify({ role: 'Dispatcher', title: 'Run running late — ' + r.id, body: late + ' min past its planned end' + (r.vehicle_id ? ' (' + r.vehicle_id + ')' : '') + '. Contact the team.', prio: late >= 60 ? 'High' : 'Normal', link: 'run:' + r.id }); }
     const all = affectedV.concat(affectedE).filter(c => c.ref_type === 'run');

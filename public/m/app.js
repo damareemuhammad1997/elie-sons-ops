@@ -285,7 +285,7 @@ const badge = s => `<span class="b ${({ 'In Progress': 'act', Completed: 'ok', A
 function runSummary(r) {
   const drv = r.staff.find(s => s.role === 'Driver' && !s.released_at);
   return `<div class="row" style="justify-content:space-between"><b>${E(r.mission)}</b>${badge(r.status)}</div>
-  <div class="small">${fdt(r.planned_start)} – ${hm(r.planned_end)} · ${E(r.vehicle_id || '—')} · your role: ${E(r.my.role)}</div>
+  <div class="small">${ES.span(r.planned_start, r.planned_end)} · ${E(r.vehicle_id || '—')} · your role: ${E(r.my.role)}</div>
   <div class="small muted">${r.legs.map(l => E(l.from_name)).concat(r.legs.length ? E(r.legs[r.legs.length - 1].to_name) : []).join(' → ')}</div>
   ${drv && r.my.role !== 'Driver' ? `<div class="small muted">${T('Driver')}: ${E(drv.name)}</div>` : ''}${r.priority === 'Emergency' ? '<div class="iss bad">Emergency mission</div>' : ''}`;
 }

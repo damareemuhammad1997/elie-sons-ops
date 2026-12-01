@@ -2,7 +2,7 @@
    Every screen reads from and writes to the central server API. No business rule is decided here:
    the server validates, enforces permissions and returns the reason when something is refused. */
 'use strict';
-const E = ES.esc, T = ES.T, fd = ES.fd, fdt = ES.fdt, hm = ES.hm, rs = ES.rs, n1 = ES.n1;
+const E = ES.esc, T = ES.T, fd = ES.fd, fdt = ES.fdt, span = ES.span, hm = ES.hm, rs = ES.rs, n1 = ES.n1;
 const S = { token: null, me: null, ref: null, page: null, arg: null, stale: false };
 try { S.token = sessionStorage.getItem('es-erp-token'); } catch (e) { }
 const api = ES.makeApi(() => S.token, () => signedOut('Your session has ended. Please sign in again.'));
@@ -24,7 +24,9 @@ const NAV = {
   settings: { t: 'Settings', pages: [['users', 'Users & devices', 'users.admin'], ['payrules', 'Pay rules & holidays', 'settings.admin'], ['docs', 'Mandatory documents', 'settings.admin'], ['templates', 'Templates', 'settings.admin'], ['locations', 'Locations', 'settings.admin'], ['notiflog', 'Notification log', 'audit.read'], ['audit', 'Audit trail', 'audit.read'], ['system', 'System', 'settings.admin|audit.read|backup.admin']] }
 };
 /* Fleet Management and Resource Planning open the Fleet Planner module (/planner/). The ERP's own fleet pages stay reachable by address (#/fleet/…, #/planning/…) and from the Planner's sidebar, because dispatch and costing use those records. */
-const MODULE_LINK = { fleet: '/planner/#fleet', planning: '/planner/#bookings' };
+const PLANNER_LINK = { fleet: '/planner/#fleet', planning: '/planner/#bookings' };
+// accounts limited to a branch or entity stay on the ERP pages, which filter to their branch (the planner preview has no branch filter)
+const moduleLink = x => S.me && S.me.branchScope === '*' && S.me.entityScope === '*' ? PLANNER_LINK[x] : null;
 const groupPages = g => (NAV[g] ? NAV[g].pages : []).filter(p => can(p[2]));
 function go(h) { if (location.hash === h) render(); else location.hash = h; }
 function parseHash() { const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); return { g: p[0] || '', p: p[1] || '', arg: p.slice(2).join('/') || '' }; }
@@ -36,7 +38,7 @@ async function render() {
   if (!groups.includes(g)) g = groups[0];
   const pages = groupPages(g); if (!pages.find(x => x[0] === p)) p = pages[0][0];
   { const want = parseHash(); if (want.g !== g || want.p !== p) history.replaceState(null, '', '#/' + g + '/' + p); } // a page this role cannot open: show the address of the page actually displayed
-  $('#nav').innerHTML = '<a href="/home/" class="allmods">⌂ ' + E(T('All modules')) + '</a>' + groups.map(x => `<a href="${MODULE_LINK[x] || '#/' + x + '/' + groupPages(x)[0][0]}" class="${x === g ? 'on' : ''}">${E(T(NAV[x].t))}${MODULE_LINK[x] ? ' ↗' : ''}</a>`).join('');
+  $('#nav').innerHTML = '<a href="/home/" class="allmods">⌂ ' + E(T('All modules')) + '</a>' + groups.map(x => `<a href="${moduleLink(x) || '#/' + x + '/' + groupPages(x)[0][0]}" class="${x === g ? 'on' : ''}">${E(T(NAV[x].t))}${moduleLink(x) ? ' ↗' : ''}</a>`).join('');
   $('#subnav').innerHTML = pages.length > 1 ? pages.map(x => `<a href="#/${g}/${x[0]}" class="${x[0] === p ? 'on' : ''}">${E(T(x[1]))}</a>`).join('') : '';
   $('#subnav').hidden = pages.length < 2;
   const title = (pages.find(x => x[0] === p) || [, ''])[1];
@@ -68,12 +70,34 @@ function tbl(cols, rows, opts) {
   const cell = (c, r) => typeof c[1] === 'function' ? c[1](r) : E(r[c[1]] == null ? '—' : r[c[1]]);
   return `<div class="tw"><table><thead><tr>${cols.map(c => `<th class="${c[2] || ''}">${E(T(c[0]))}</th>`).join('')}</tr></thead><tbody>${rows.map(r => { const h = opts.go && opts.go(r); return `<tr${h ? ` class="ck" data-go="${E(h)}"` : ''}>${cols.map(c => `<td class="${c[2] || ''}">${cell(c, r)}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>`;
 }
+/* Drill-down tables (dashboard figures and others): readable column headers (EN/FR) and formatted values — never code keys. */
+const COLS = { id: 'Reference', status: 'Status', state: 'State', vehicle_id: 'Vehicle', case_id: 'Case', run_id: 'Run', emp_id: 'Employee', branch_id: 'Branch', entity_id: 'Entity', mission: 'Mission', planned_start: 'Planned start', planned_end: 'Planned end',
+  actual_start: 'Actual start', actual_end: 'Actual end', service_type: 'Service', funeral_at: 'Funeral', reg: 'Registration', reasons: 'Reasons', type: 'Type', expiry_date: 'Expiry date', item: 'Item', dueKm: 'Due at', dueDate: 'Due date', kmLeft: 'Km left',
+  daysLeft: 'Days left', odometer: 'Odometer', odometerBasis: 'Odometer basis', total: 'Total', km: 'Distance', complete: 'Complete', missing: 'Missing', category: 'Category', gross: 'Amount', amount: 'Amount', supplier: 'Supplier', date: 'Date',
+  affected: 'Affected booking', resource: 'Resource', delayed_run: 'Delayed run', overlap_min: 'Overlap', code: 'Code', error: 'Error', severity: 'Severity', reported_at: 'Reported', flags: 'Flags', at: 'Time' };
+const colLabel = k => T(COLS[k] || String(k).replace(/_id$/, '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()));
 function genericTable(rows, link) {
-  if (!rows || !rows.length) return '<p class="muted">No records.</p>';
-  const keys = Object.keys(rows[0]).filter(k => typeof rows[0][k] !== 'object' || rows[0][k] === null);
-  return tbl(keys.map(k => [k.replace(/_/g, ' '), r => fmtVal(k, r[k]), typeof rows[0][k] === 'number' && !/_at$|^at$|start|end|due/.test(k) ? 'r' : '']), rows, { go: link });
+  if (!rows || !rows.length) return '<p class="muted">' + E(T('No records.')) + '</p>';
+  const keys = Object.keys(rows[0]).filter(k => typeof rows[0][k] !== 'object' || rows[0][k] === null || Array.isArray(rows[0][k]));
+  return tbl(keys.map(k => [colLabel(k), r => fmtVal(k, r[k]), typeof rows[0][k] === 'number' && !/_at$|^at$|start|end|due(?!Km)/.test(k) ? 'r' : '']), rows, { go: link });
 }
-function fmtVal(k, v) { if (v == null) return '—'; if (typeof v === 'number' && v > 1e12 && v < 3e12) return fdt(v); if (typeof v === 'number') return /amount|total|cost|gross|net|vat|rs|value|cash|principal|payment|interest|balance|fee|energy|labour|vehicle|planned|actual|variance|expenses|rentals|arrears|credit|charges|waived|quoted/i.test(k) ? rs(v) : n1(v); if (typeof v === 'boolean') return v ? 'Yes' : 'No'; if (Array.isArray(v)) return E(v.join('; ')); if (/status|state/i.test(k)) return badge(v); return E(v); }
+function fmtVal(k, v) {
+  if (v == null || v === '') return '—';
+  if (k === 'branch_id') { const b = (S.ref && S.ref.branches || []).find(x => x.id === v); return E(b ? b.name : v); }
+  if (k === 'emp_id' && S.ref && S.ref.employees) { const e = S.ref.employees.find(x => x.id === v); return E(e ? e.name : v); }
+  if (typeof v === 'string' && /^\[.*\]$/.test(v)) { try { v = JSON.parse(v); } catch (e) { } }
+  if (typeof v === 'number' && v > 1e12 && v < 3e12) return fdt(v);
+  if (typeof v === 'number' && /^(km|dueKm|kmLeft|odometer)$/.test(k)) return E(n1(v) + ' km');
+  if (typeof v === 'number' && /^daysLeft$/.test(k)) return E(n1(v) + ' ' + T(Math.abs(v) === 1 ? 'day' : 'days'));
+  if (typeof v === 'number' && /_min$/.test(k)) return E(n1(v) + ' min');
+  if (typeof v === 'number') return /amount|total|cost|gross|net|vat|rs|value|cash|principal|payment|interest|balance|fee|energy|labour|vehicle|planned|actual|variance|expenses|rentals|arrears|credit|charges|waived|quoted/i.test(k) ? rs(v) : n1(v);
+  if (typeof v === 'boolean') return E(T(v ? 'Yes' : 'No'));
+  if (Array.isArray(v)) return v.length ? E(v.map(x => typeof x === 'object' ? Object.values(x).join(' ') : x).join('; ')) : '—';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v) && /date|^due/i.test(k)) return fd(v);
+  if (/status|state/i.test(k)) return badge(v);
+  if (k === 'odometerBasis') return E(T(v));
+  return E(v);
+}
 const opt = (v, l, sel) => `<option value="${E(v)}"${String(sel) === String(v) ? ' selected' : ''}>${E(l == null ? v : l)}</option>`;
 /** form fields: {k, l, t: text|number|date|datetime|select|textarea|check|file|time|password, o: [[v,l]], v, req, w:'w2'|'w3', help} */
 function fields(list) {
@@ -132,7 +156,18 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal'
 ACT.menu = () => $('#side').classList.toggle('open');
 
 /* ---------- authentication ---------- */
-function signedOut(msg) { S.token = null; S.me = null; S.run = null; $('#view').innerHTML = ''; $('#mBody').innerHTML = ''; $('#modal').classList.remove('on'); history.replaceState(null, '', location.pathname); try { sessionStorage.removeItem('es-erp-token'); } catch (e) { } if (S.es) S.es.close(); $('#app').hidden = true; $('#login').hidden = false; $('#loginErr').textContent = msg || ''; }
+/* Sign-out (or session ended): nothing of the previous user stays in memory, in the page or in this tab's storage —
+   search text and results, pages, menus, wizard, panels, timers, the live stream and the session token. */
+function signedOut(msg) {
+  if (S.es) S.es.close(); try { clearTimeout(gqT); clearTimeout(reTimer); } catch (e) { }
+  Object.keys(S).forEach(k => delete S[k]); Object.assign(S, { token: null, me: null, ref: null, page: null, arg: null, stale: false });
+  Object.keys(W).forEach(k => delete W[k]); W.step = 0; try { FS_LABEL = {}; } catch (e) { }
+  ['#view', '#mBody', '#mTitle', '#nav', '#subnav', '#who', '#title', '#gres', '#toast'].forEach(q => { const el = $(q); if (el) el.innerHTML = ''; });
+  $('#gq').value = ''; $('#gres').hidden = true; $('#bellN').textContent = ''; $('#modal').classList.remove('on');
+  history.replaceState(null, '', location.pathname);
+  try { sessionStorage.clear(); localStorage.removeItem('es-erp-token'); localStorage.removeItem('elie-fleet2-seen'); } catch (e) { }
+  $('#app').hidden = true; $('#login').hidden = false; $('#loginErr').textContent = msg || '';
+}
 $('#loginForm').onsubmit = async ev => {
   ev.preventDefault(); const f = readForm(ev.target); $('#loginErr').textContent = '';
   try {
@@ -206,7 +241,7 @@ const posTxt = p => p ? `${badge(p.kind)} ${p.kind === 'Manual confirmation' ? E
 function runCard(x) {
   const drv = x.staff.find(s => s.role === 'Driver' && !s.released_at), others = x.staff.filter(s => s.role !== 'Driver' && !s.released_at);
   return `<div class="panel" style="margin-bottom:8px;cursor:pointer" data-go="#/operations/runs/${E(x.id)}">
-  <div class="bar" style="margin:0"><b>${E(x.id)}</b>${badge(x.status)}${x.priority === 'Emergency' ? badge('Critical') : ''}<span class="sp"></span><span class="small">${hm(x.planned_start)}–${hm(x.planned_end)}</span></div>
+  <div class="bar" style="margin:0"><b>${E(x.id)}</b>${badge(x.status)}${x.priority === 'Emergency' ? badge('Critical') : ''}<span class="sp"></span><span class="small">${fd(x.planned_start) === fd(x.planned_end) ? hm(x.planned_start) + '–' + hm(x.planned_end) : span(x.planned_start, x.planned_end)}</span></div>
   <div class="small">${E(x.mission || '')} · ${caseLink(x.case_id)}</div>
   <div class="small">${vehLink(x.vehicle_id)} · ${drv ? E(drv.name) : '<span class="b bad">No driver</span>'}${others.length ? ' + ' + others.map(s => E(s.name)).join(', ') : ''}</div>
   ${x.nextLeg && ['In Progress', 'Dispatched', 'Confirmed'].includes(x.status) ? `<div class="small muted">Next: ${E(x.nextLeg.to_name)} (${hm(x.nextLeg.planned_arr)})</div>` : ''}
@@ -244,7 +279,7 @@ async function caseDetail(v, id) {
    <div class="grid g3">${['Budgeted', 'Planned', 'Committed', 'Provisional actual', 'Approved actual', 'Final'].map(s => `<div><div class="small muted">${T(s)}</div><div class="big" style="font-size:20px">${rs(B[s])}</div></div>`).join('')}</div>
    ${kv([['Actual to date', rs(k.actualToDate)], ['Expected total', rs(k.expectedTotal)], ['Actual data complete', k.actualComplete ? badge('Valid') : badge('Pending')], ['Measured km', n1(k.km)], ['Staff hours', n1(k.staffHours)], ['Budget variance', B.Budgeted ? rs(k.expectedTotal - B.Budgeted) : '—']])}</div></div>
   <h2>Missions and vehicle runs</h2>${d.missions.map(m => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:6px"><b>${E(m.id)} · ${E(m.name)}</b> ${badge(m.status)} ${m.priority === 'Emergency' ? badge('Critical') : ''}<span class="note">${m.required_runs} run(s) required · a mission completes only when all its runs are resolved</span><span class="sp"></span>${can('mission.close') && !ro() && !['Closed', 'Cancelled'].includes(m.status) ? `<button class="btn sm" data-act="closeMission" data-id="${E(m.id)}">Close mission</button>` : ''}</div>
-   ${tbl([['Run', x => runLink(x.id)], ['Role', x => E(x.role || '')], ['Status', x => badge(x.status)], ['Vehicle', x => vehLink(x.vehicle_id)], ['Team', x => x.staff.filter(s => !s.released_at).map(s => E(s.name) + ' <span class="note">' + E(s.role) + '</span>').join('<br>')], ['Planned', x => fdt(x.planned_start) + '–' + hm(x.planned_end)], ['Actual', x => x.actual_start ? fdt(x.actual_start) + '–' + hm(x.actual_end) : '—'], ['Cost status', x => badge(x.cost.status)], ['Cost', x => rs(x.cost.total), 'r']], m.runs, { go: x => '#/operations/runs/' + x.id })}</div>`).join('') || '<p class="muted">No missions.</p>'}
+   ${tbl([['Run', x => runLink(x.id)], ['Role', x => E(x.role || '')], ['Status', x => badge(x.status)], ['Vehicle', x => vehLink(x.vehicle_id)], ['Team', x => x.staff.filter(s => !s.released_at).map(s => E(s.name) + ' <span class="note">' + E(s.role) + '</span>').join('<br>')], ['Planned', x => span(x.planned_start, x.planned_end)], ['Actual', x => span(x.actual_start, x.actual_end)], ['Cost status', x => badge(x.cost.status)], ['Cost', x => rs(x.cost.total), 'r']], m.runs, { go: x => '#/operations/runs/' + x.id })}</div>`).join('') || '<p class="muted">No missions.</p>'}
   <div class="grid g2"><div class="panel"><h3>Chain of custody</h3>${tbl([['When', h => fdt(h.at)], ['Event', h => E(h.kind)], ['Location', h => E(h.location)], ['Released by', 'releasing_party'], ['Received by', 'receiving_party'], ['Document', 'doc_ref'], ['Identity check', h => E(h.id_method) + (h.id_verified ? ' ' + badge('Verified') : '') + (h.exception ? '<div class="iss warn">' + E(h.exception) + '</div>' : '')], ['Staff', h => E(h.employee)]], d.custody, { empty: 'No custody events recorded yet.' })}</div>
   <div class="panel"><h3>Incidents & expenses</h3>${tbl([['Incident', 'id'], ['When', i => fdt(i.at)], ['Category', 'category'], ['Status', i => badge(i.status)]], d.incidents, { empty: 'No incidents.' })}${tbl([['Expense', 'id'], ['Category', 'category'], ['Gross', x => rs(x.gross), 'r'], ['Status', x => badge(x.status)]], d.expenses, { empty: 'No direct expenses.' })}</div></div>
   ${d.audit.length ? `<h2>History</h2>${auditTable(d.audit.slice(0, 60))}` : ''}`;
@@ -259,13 +294,8 @@ function caseSummary(d, k) {
   ${(st.outstandingRuns || []).length ? `<div class="iss warn">Not fully costed: ${st.outstandingRuns.length} run(s) still to be carried out (${st.outstandingRuns.map(runLink).join(', ')}).</div>` : ''}`;
 }
 /* History values: timestamps (milliseconds) are shown as dates and times instead of raw numbers such as 1796292000000. */
-function changeText(json) {
-  let v; try { v = JSON.parse(json); } catch (e) { return E(json); }
-  const show = x => typeof x === 'number' && x > 946684800000 && x < 4102444800000 ? fdt(x) : x && typeof x === 'object' ? JSON.stringify(x) : String(x);
-  if (v && typeof v === 'object' && !Array.isArray(v)) return Object.entries(v).map(([k, x]) => E(k) + ': ' + E(show(x))).join(', ');
-  return E(show(v));
-}
-function auditTable(rows) { return tbl([['When', a => fdt(a.at)], ['User', a => E(a.username) + ' <span class="note">' + E(a.role || '') + '</span>'], ['Record', a => E(a.entity) + ' ' + E(a.ref)], ['Action', a => E(a.action)], ['Change', a => `<span class="small">${a.before ? 'before ' + changeText(a.before) + '<br>' : ''}${a.after ? 'after ' + changeText(a.after) : ''}</span>`], ['Reason', a => E(a.reason || '')]], rows); }
+const changeText = ES.changeText; // History / audit values in words (public/shared/common.js)
+function auditTable(rows) { return tbl([['When', a => fdt(a.at)], ['User', a => E(a.username) + ' <span class="note">' + E(a.role || '') + '</span>'], ['Record', a => E(a.entity) + ' ' + E(a.ref)], ['Action', a => E(a.action)], ['Change', a => `<span class="small">${a.before ? '<b>' + E(T('Before')) + '</b> ' + changeText(a.before) + '<br>' : ''}${a.after ? '<b>' + E(T('After')) + '</b> ' + changeText(a.after) : ''}</span>`], ['Reason', a => E(a.reason || '')]], rows); }
 ACT.caseEdit = () => { const c = S.case; ask('Amend case ' + c.id, [{ k: 'contract_no', l: 'Contract number', v: c.contract_no }, can('deceased.read') && { k: 'deceased', l: 'Name of deceased', v: c.deceased }, { k: 'contact', l: 'Family contact', v: c.contact }, { k: 'service_type', l: 'Service type', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only', 'Emergency'], v: c.service_type }, { k: 'funeral_at', l: 'Funeral date & time', t: 'datetime', v: c.funeral_at ? ES.localIso(c.funeral_at) : '' }, { k: 'instructions', l: 'Instructions', t: 'textarea', v: c.instructions, w: 'w3' }, { k: 'reason', l: 'Reason for amendment', req: true, w: 'w3' }], 'Save amendment', b => api('PATCH', '/api/cases/' + c.id, b), { ok: 'Case amended. Changes to timings do not move runs — reschedule the affected runs.' }); };
 ACT.closeMission = d => ask('Close mission ' + d.id, [{ k: 'note', l: 'Closing note', t: 'textarea', w: 'w3' }], 'Close mission', b => api('POST', '/api/missions/' + d.id + '/close', b), { intro: '<p class="note">The server checks that every run is approved or resolved and that custody is complete.</p>' });
 
@@ -274,7 +304,7 @@ const W = { step: 0 };
 const STEPS = ['Case & contract', 'Places & timing', 'Missions, runs & routes', 'Resources', 'Check & confirm'];
 PAGES.wizard = async (v, caseId) => {
   if (ro()) { v.innerHTML = '<p class="muted">Read-only account.</p>'; return; }
-  if (W.forCase !== (caseId || '')) { Object.assign(W, { step: 0, forCase: caseId || '', c: { branch_id: S.ref.branches[0].id }, gen: null, sug: null, prev: null }); if (caseId) { const d = await api('GET', '/api/cases/' + encodeURIComponent(caseId)); W.c = Object.assign({}, d.case, { collect_at: '', funeral_at: d.case.funeral_at ? ES.localIso(d.case.funeral_at) : '' }); W.step = 1; } }
+  if (W.forCase !== (caseId || '')) { Object.assign(W, { step: 0, errs: {}, contract: null, forCase: caseId || '', c: { branch_id: S.ref.branches[0].id }, gen: null, sug: null, prev: null }); if (caseId) { const d = await api('GET', '/api/cases/' + encodeURIComponent(caseId)); W.c = Object.assign({}, d.case, { collect_at: '', funeral_at: d.case.funeral_at ? ES.localIso(d.case.funeral_at) : '' }); W.step = 1; } }
   S.noLive = true;
   const st = `<div class="steps">${STEPS.map((s, i) => `<span class="${i === W.step ? 'on' : i < W.step ? 'done' : ''}">${i + 1}. ${E(s)}</span>`).join('')}</div>`;
   v.innerHTML = st + `<div id="wz"></div>`; const wz = $('#wz');
@@ -298,9 +328,27 @@ function wStep0(el) {
     { k: 'service_type', l: 'Service type', t: 'select', o: ['Burial', 'Cremation', 'Repatriation', 'Collection only', 'Emergency'], v: c.service_type, req: true },
     { k: 'coordinator_id', l: 'Funeral coordinator', t: 'select', o: S.ref.employees.filter(e => e.active).map(e => [e.id, e.name]), v: c.coordinator_id }
   ])}</form>` + wNav(false);
+  wFieldErr(el, W.errs);
 }
-ACT.wContract = async () => { wSave(); try { const k = await api('GET', '/api/contracts/' + encodeURIComponent(W.c.contract_no || '')); W.contract = k; if (!W.c.deceased && k.beneficiaries.length === 1) W.c.deceased = k.beneficiaries[0]; render(); toast('Contract retrieved: ' + k.status + (k.beneficiaries.length ? ' · beneficiaries: ' + k.beneficiaries.join(', ') : '')); } catch (e) { fail(e); } };
-async function wNext0() { if (!W.c.deceased || !W.c.service_type) throw new Error('Enter the name of the deceased and the service type.'); if (W.contract && W.contract.status !== 'Active') throw new Error('Contract ' + W.contract.no + ' is ' + W.contract.status + '.'); W.step = 1; render(); }
+/* inline errors next to the fields of the wizard step (step 1 is validated on step 1, not later) */
+function wFieldErr(root, errs) {
+  if (!root) return; root.querySelectorAll('.fe').forEach(x => x.remove()); root.querySelectorAll('[aria-invalid]').forEach(x => { x.classList.remove('inv'); x.removeAttribute('aria-invalid'); });
+  Object.entries(errs || {}).forEach(([k, m]) => { const i = root.querySelector(`[name="${k}"]`); if (!i) return; i.classList.add('inv'); i.setAttribute('aria-invalid', 'true'); const p = document.createElement('div'); p.className = 'fe'; p.setAttribute('role', 'alert'); p.textContent = m; i.insertAdjacentElement('afterend', p); });
+}
+ACT.wContract = async () => { wSave(); W.errs = Object.assign({}, W.errs); delete W.errs.contract_no; try { const k = await api('GET', '/api/contracts/' + encodeURIComponent(String(W.c.contract_no || '').trim())); W.contract = k; if (k.status !== 'Active') W.errs.contract_no = T('Contract') + ' ' + k.no + ': ' + k.status + '.'; if (!W.c.deceased && k.beneficiaries.length === 1) W.c.deceased = k.beneficiaries[0]; render(); toast('Contract retrieved: ' + k.status + (k.beneficiaries.length ? ' · beneficiaries: ' + k.beneficiaries.join(', ') : '')); } catch (e) { W.contract = null; W.errs.contract_no = errText(e); render(); } };
+async function wNext0() {
+  const c = W.c, errs = {}, no = String(c.contract_no || '').trim();
+  if (!String(c.deceased || '').trim()) errs.deceased = T('Enter the name of the deceased.');
+  if (!c.service_type) errs.service_type = T('Choose the service type.');
+  if (c.dod && c.dod > ES.ymd(Date.now())) errs.dod = T('The date of death cannot be in the future.');
+  if (no) { // the contract must exist and be active before continuing (the server checks it again when the operation is saved)
+    if (!W.contract || W.contract.no !== no) { try { W.contract = await api('GET', '/api/contracts/' + encodeURIComponent(no)); } catch (e) { W.contract = null; errs.contract_no = errText(e); } }
+    if (W.contract && W.contract.status !== 'Active') errs.contract_no = T('Contract') + ' ' + W.contract.no + ': ' + W.contract.status + '.';
+  } else W.contract = null;
+  W.errs = errs; wFieldErr($('#wzF'), errs);
+  if (Object.keys(errs).length) { const f = $('#wzF [aria-invalid]'); if (f) f.focus(); throw new Error(T('Correct the highlighted fields to continue.')); }
+  W.step = 1; render();
+}
 function wStep1(el) {
   const c = W.c, tpl = S.ref.templates;
   const defTpl = c.template || ({ Burial: 'BURIAL', Cremation: 'CREMATION', Repatriation: 'REPAT', 'Collection only': c.loc_deceased && /^H-/.test(c.loc_deceased) ? 'HOSP_COLL' : 'RES_COLL', Emergency: 'EMERGENCY' }[c.service_type]) || tpl[0].id;
@@ -361,7 +409,7 @@ function wStep4(el) {
   const p = W.prev;
   if (p.ok === false && p.error) { el.innerHTML = `<div class="iss block">${E(p.error)}</div><p class="note">If the run named belongs to this same operation (it has not been saved yet), the same vehicle or employee has been chosen for two runs whose times overlap. Go back and choose a different resource for one of them.</p>` + wNav(true, 'Re-check'); return; }
   const complete = usedRuns().every(({ r }) => r.vehicle_id && r.staff.some(s => s.role === 'Driver'));
-  el.innerHTML = p.runs.map(r => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:4px"><b>${E(r.role || r.id)}</b> · ${E(r.vehicle || 'no vehicle')} · ${r.staff.map(s => E(s.name) + ' (' + E(s.role) + ')').join(', ') || 'no team'}<span class="sp"></span>${fdt(r.planned_start)}–${hm(r.planned_end)} · est. ${rs(r.cost.total)}</div>
+  el.innerHTML = p.runs.map(r => `<div class="panel" style="margin-bottom:10px"><div class="bar" style="margin-bottom:4px"><b>${E(r.role || r.id)}</b> · ${E(r.vehicle || 'no vehicle')} · ${r.staff.map(s => E(s.name) + ' (' + E(s.role) + ')').join(', ') || 'no team'}<span class="sp"></span>${span(r.planned_start, r.planned_end)} · est. ${rs(r.cost.total)}</div>
     <table><thead><tr><th>#</th><th>From</th><th>To</th><th class="r">km (est.)</th><th class="r">Drive</th><th>Depart</th><th>Arrive</th><th class="r">Wait</th><th></th></tr></thead><tbody>${r.legs.map(l => `<tr><td>${l.seq}</td><td>${E(loc(l.from))}</td><td>${E(loc(l.to))}</td><td class="r">${n1(l.km)}</td><td class="r">${l.min} min</td><td>${hm(l.dep)}</td><td>${hm(l.arr)}</td><td class="r">${l.wait}</td><td>${l.collect ? badge('Collection') : ''}${l.handover ? badge('Handover') : ''}</td></tr>`).join('')}</tbody></table>
     ${issues(r.eligibility.issues)}</div>`).join('') + `<div class="panel"><b>Estimated planned cost of the operation: ${rs(p.estimatedTotal)}</b> <span class="note">(standard vehicle rates, consumption model and scheduled labour; becomes Committed at dispatch)</span></div>
     <p class="err" id="wErr"></p><div class="bar"><button class="btn" data-act="wBack">${T('Back')}</button><button class="btn" data-act="wCommit" data-assign="0">Save as planned (assign later)</button>${can('dispatch') ? `<button class="btn pri" data-act="wCommit" data-assign="1" ${p.ok && complete ? '' : 'disabled title="Every run needs an eligible vehicle and driver with no blocking issue"'}>Confirm and send to staff for acknowledgement</button>` : ''}</div>`;
@@ -375,7 +423,7 @@ PAGES.runs = async (v, id) => {
   const q = S.runQ || { from: addD(today(), -1), to: addD(today(), 2) };
   const list = await api('GET', '/api/runs?' + qs(Object.assign({ open: '1' }, q)));
   v.innerHTML = `<div class="bar"><label class="f">From<input type="date" id="rf" value="${E(q.from)}"></label><label class="f">To<input type="date" id="rt" value="${E(q.to)}"></label><label class="f">Status<select id="rst">${['', 'Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched', 'In Progress', 'Suspended', 'Completed', 'Approved', 'Cancelled'].map(s => opt(s, s || 'All', q.status)).join('')}</select></label><button class="btn" data-act="runSearch" style="align-self:flex-end">${T('Search')}</button></div>
-  ${tbl([['Run', x => `<b>${E(x.id)}</b>`], ['Mission', x => E(x.mission)], ['Case', x => caseLink(x.case_id)], ['Status', x => badge(x.status)], ['Vehicle', x => E(x.vehicle_id || '—')], ['Driver', x => E((x.staff.find(s => s.role === 'Driver' && !s.released_at) || {}).name || '—')], ['Planned', x => fdt(x.planned_start) + '–' + hm(x.planned_end)], ['Actual', x => x.actual_start ? fdt(x.actual_start) + '–' + hm(x.actual_end) : '—'], ['Flags', x => x.flags.length ? badge('Pending') : '']], list, { go: x => '#/operations/runs/' + x.id })}`;
+  ${tbl([['Run', x => `<b>${E(x.id)}</b>`], ['Mission', x => E(x.mission)], ['Case', x => caseLink(x.case_id)], ['Status', x => badge(x.status)], ['Vehicle', x => E(x.vehicle_id || '—')], ['Driver', x => E((x.staff.find(s => s.role === 'Driver' && !s.released_at) || {}).name || '—')], ['Planned', x => span(x.planned_start, x.planned_end)], ['Actual', x => span(x.actual_start, x.actual_end)], ['Flags', x => x.flags.length ? badge('Pending') : '']], list, { go: x => '#/operations/runs/' + x.id })}`;
 };
 ACT.runSearch = () => { S.runQ = { from: $('#rf').value, to: $('#rt').value, status: $('#rst').value }; render(); };
 const LIFE = ['Planned', 'Assigned', 'Awaiting Acknowledgement', 'Confirmed', 'Dispatched', 'In Progress', 'Completed', 'Approved', 'Closed'];
@@ -396,7 +444,7 @@ async function runDetail(v, id) {
    ${can('run.approve') && !ro() && ['Completed', 'Suspended'].includes(x.status) ? act('runApprove', 'Review & approve run', 'pri') : ''}
    ${can('cost.approve') && !ro() && x.status === 'Approved' ? act('runReapprove', 'Re-approve cost (new version)') : ''}
    ${w && !['In Progress', 'Completed', 'Approved', 'Closed', 'Cancelled', 'Suspended'].includes(x.status) ? act('runCancel', 'Cancel run') : ''}</div>
-  <div class="grid g2"><div class="panel"><h3>Assignment</h3>${kv([['Vehicle', x.vehicle ? vehLink(x.vehicle.id) + ' ' + E(x.vehicle.reg + ' · ' + x.vehicle.category + ' · ' + x.vehicle.power) + (x.vehicle.battery_pct != null ? ` · battery ${x.vehicle.battery_pct}% (${E(x.vehicle.battery_src || '')}, ${ES.ago(x.vehicle.battery_at)} ago)` : '') : '<span class="b bad">Not assigned</span>'], ['Planned', fdt(x.planned_start) + ' – ' + fdt(x.planned_end)], ['Actual', x.actual_start ? fdt(x.actual_start) + ' – ' + (x.actual_end ? fdt(x.actual_end) : 'running') : '—'], ['Required', x.required_staff + ' staff · ' + x.passengers + ' passengers · ' + (x.required_categories.join(', ') || 'any category')], ['Primary GPS device', E(x.primary_device || '—') + ` · ${x.gpsPoints.n} points${x.gpsPoints.last ? ', last ' + ES.ago(x.gpsPoints.last) + ' ago' : ''}`], ['Distance', `${n1(x.distance.km)} km <span class="note">${E(x.distance.basis)}${x.distance.verified === false ? ' (pending verification)' : ''}</span>`], ['Odometer', `start ${x.odometer.start ? x.odometer.start.km + ' ' + badge(x.odometer.start.status) : '—'} · end ${x.odometer.end ? x.odometer.end.km + ' ' + badge(x.odometer.end.status) : '—'}`], ['Supervisor note', E(x.supervisor_note)]])}
+  <div class="grid g2"><div class="panel"><h3>Assignment</h3>${kv([['Vehicle', x.vehicle ? vehLink(x.vehicle.id) + ' ' + E(x.vehicle.reg + ' · ' + x.vehicle.category + ' · ' + x.vehicle.power) + (x.vehicle.battery_pct != null && /Electric|Plug-in/i.test(x.vehicle.power || '') ? ` · ${E(T('battery'))} ${x.vehicle.battery_pct}% (${E(T(x.vehicle.battery_src || ''))}, ${ES.ago(x.vehicle.battery_at)} ${E(T('ago'))})` : '') : '<span class="b bad">Not assigned</span>'], ['Planned', span(x.planned_start, x.planned_end) + (x.expected_end && x.expected_end > x.planned_end && !x.actual_end ? ` <span class="b warn">${E(T('running late'))} · ${E(T('expected end'))} ${fdt(x.expected_end)}</span>` : '')], ['Actual', x.actual_start ? fdt(x.actual_start) + ' – ' + (x.actual_end ? fdt(x.actual_end) : 'running') : '—'], ['Required', x.required_staff + ' staff · ' + x.passengers + ' passengers · ' + (x.required_categories.join(', ') || 'any category')], ['Primary GPS device', E(x.primary_device || '—') + ` · ${x.gpsPoints.n} points${x.gpsPoints.last ? ', last ' + ES.ago(x.gpsPoints.last) + ' ago' : ''}`], ['Distance', `${n1(x.distance.km)} km <span class="note">${E(x.distance.basis)}${x.distance.verified === false ? ' (pending verification)' : ''}</span>`], ['Odometer', `start ${x.odometer.start ? x.odometer.start.km + ' ' + badge(x.odometer.start.status) : '—'} · end ${x.odometer.end ? x.odometer.end.km + ' ' + badge(x.odometer.end.status) : '—'}`], ['Supervisor note', E(x.supervisor_note)]])}
    <h3>Team</h3>${tbl([['Employee', s => E(s.name)], ['Role', 'role'], ['Acknowledged', s => s.ack_at ? fdt(s.ack_at) : badge('Pending')], ['Joined', s => fdt(s.joined_at)], ['Left', s => fdt(s.left_at)], ['', s => s.released_at ? 'Released ' + fdt(s.released_at) + ' ' + E(s.release_reason || '') : w && !['Completed', 'Approved', 'Closed'].includes(x.status) ? `<button class="btn sm" data-act="runRepEmp" data-emp="${E(s.emp_id)}">Replace</button> <button class="btn sm" data-act="runRemove" data-emp="${E(s.emp_id)}">Remove</button>` : '']], x.staff)}</div>
   <div class="panel"><h3>Mandatory controls (${E(['Dispatched', 'Confirmed'].includes(x.status) ? 'dispatch' : 'planning')} check)</h3>${issues(x.eligibility.issues)}
    <h3>Cost — ${badge(c.status)} ${c.version ? 'version ' + c.version + ' approved by ' + E(c.approvedBy) : ''}</h3>${costBlock(c)}</div></div>
@@ -554,9 +602,11 @@ async function caseStatusPanel(id) {
   let st; try { st = await api('GET', '/api/cases/' + encodeURIComponent(id) + '/status'); } catch (e) { el.innerHTML = ''; return; }
   S.fs = st; FS_LABEL = Object.fromEntries(st.stages.map(x => [x.n, x.label]));
   const w = can('morgue.write') && !ro(), has = k => st.morgue.some(x => x.kind === k), act = (a, l, cls) => `<button class="btn sm ${cls || ''}" data-act="${a}">${E(l)}</button>`;
-  const btn = w && !st.cancelled ? (!has('checkin') ? act('qcCheckin', 'QC check-in', 'pri') : !has('prep_approved') ? act('qcPrep', 'Approve preparation checklist', 'pri') : !has('ready') ? act('qcReady', 'Complete QC checklist', 'pri') : (act('qcCold', has('cold_room') ? 'Move in cold room' : 'Place in cold room') + (has('released') ? '' : act('qcRelease', 'Release to transfer team')))) : '';
+  // the server says which QC steps apply to this service and can be recorded now (a "Collection only" service has no QC preparation)
+  const QB = { checkin: ['qcCheckin', 'QC check-in', 'pri'], prep_approved: ['qcPrep', 'Approve preparation checklist', 'pri'], ready: ['qcReady', 'Complete QC checklist', 'pri'], cold_room: ['qcCold', has('cold_room') ? 'Move in cold room' : 'Place in cold room'], released: ['qcRelease', st.collectionOnly ? 'Release to the family or funeral home' : 'Release to transfer team', st.collectionOnly ? 'pri' : ''] };
+  const btn = w ? (st.actions || []).map(a => QB[a] ? act(QB[a][0], T(QB[a][1]), QB[a][2]) : '').join('') : '';
   el.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="bar" style="margin-bottom:6px"><h3 style="margin:0">Funeral status</h3><b>${E(st.label)}</b>${st.since ? `<span class="note">since ${fdt(st.since)}</span>` : ''}<span class="sp"></span>${btn}</div>
-   ${fsBar(st)}<ol class="fst">${st.stages.filter(x => x.n > 0).map(x => `<li class="${x.na ? 'na' : x.skipped ? 'skip' : x.n === st.stage ? 'cur' : x.at ? 'done' : ''}"><b>${x.n}. ${E(x.label)}</b> <span class="small muted">${x.at ? fdt(x.at) : x.skipped ? 'not recorded' : x.na ? 'not applicable to this service' : ''}</span>${x.info ? `<div class="small">${E(x.info)}</div>` : ''}</li>`).join('')}</ol>
+   ${fsBar(st)}<ol class="fst">${st.stages.filter(x => x.n > 0).map(x => `<li class="${x.na ? 'na' : x.skipped ? 'skip' : x.n === st.stage ? 'cur' : x.at ? 'done' : ''}"><b>${x.n}. ${E(x.label)}</b> <span class="small muted">${x.at ? fdt(x.at) : x.skipped ? E(T('not recorded')) : x.na ? E(T('not applicable to this service')) : ''}</span>${x.info ? `<div class="small">${E(x.info)}</div>` : ''}</li>`).join('')}</ol>
    ${st.next ? `<p class="note">Next: ${E(st.next)}</p>` : ''}
    ${st.morgue.length ? `<details><summary class="small">QC records (${st.morgue.length})</summary>${tbl([['When', x => fdt(x.at)], ['Step', x => E(x.kind)], ['By', 'username'], ['Details', x => E([x.data.place, x.data.embalmer && 'embalmer ' + x.data.embalmer, x.data.to && 'to ' + x.data.to, x.data.idVerified === false && 'identity not scanned', (x.data.missing || []).length && 'open items: ' + x.data.missing.join('; ')].filter(Boolean).join(' · '))], ['Note', x => E(x.note || '')]], st.morgue)}</details>` : ''}</div>`;
 }
@@ -570,7 +620,8 @@ ACT.qcCheckin = () => qcAsk('QC check-in at the morgue', 'checkin', [{ k: 'idCod
 ACT.qcPrep = () => qcAsk('Approve preparation checklist', 'prep_approved', [{ k: 'embalmer', l: 'Embalmer', req: true }, { k: 'embalming', l: 'Embalming to be done', t: 'check' }], S.fs.checklists.prep);
 ACT.qcReady = () => qcAsk('Complete QC checklist — body ready', 'ready', [], S.fs.checklists.ready, 'Confirm the preparation was done as the fiche de morgue instructs.');
 ACT.qcCold = () => qcAsk('Cold room', 'cold_room', [{ k: 'place', l: 'Cold room place (e.g. CR-1 / tray 4)', req: true }], []);
-ACT.qcRelease = () => qcAsk('Release to the transfer team', 'released', [{ k: 'to', l: 'Released to (team leader or hearse driver)', req: true }], [], 'The hearse can then collect the body. A vehicle cannot collect a checked-in body before the QC checklist is completed.');
+ACT.qcRelease = () => S.fs.collectionOnly ? qcAsk(T('Release to the family or funeral home'), 'released', [{ k: 'to', l: 'Released to (family member or funeral home)', req: true }], [], 'Collection-only service: the body leaves the morgue with the family or the next funeral home. This completes the service.')
+  : qcAsk('Release to the transfer team', 'released', [{ k: 'to', l: 'Released to (team leader or hearse driver)', req: true }], [], 'The hearse can then collect the body. A vehicle cannot collect a checked-in body before the QC checklist is completed.');
 
 /* ======================================================================= INTAKE AND SALES OPERATION (the client's mind map: platform → sales lists → QC transfer) */
 const placeOpts = () => (S.ref.locations || []).filter(l => !['Branch', 'Vehicle servicing centre', 'EV charging station'].includes(l.type)).map(l => [l.id, l.name + ' · ' + l.type]);

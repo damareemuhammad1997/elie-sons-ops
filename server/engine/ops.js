@@ -40,7 +40,7 @@ function firstLoc(runId) { const l = D.one('SELECT from_loc FROM legs WHERE run_
 /* ---------- bookings: the database rejects overlaps ---------- */
 function bookingWindow(r) {
   const start = (r.actual_start || r.planned_start) - (r.actual_start ? 0 : r.prep_min * MIN);
-  const end = (r.actual_end || r.planned_end) + r.clean_min * MIN; // a run finished early releases its vehicle at the actual end
+  const end = (r.actual_end || Math.max(r.planned_end, r.expected_end || 0)) + r.clean_min * MIN; // a run finished early releases its vehicle at the actual end; an overrunning one stays booked until its projected end
   return [start, end];
 }
 function conflictsFor(kind, resource, a, b, exceptRef) {
@@ -111,7 +111,7 @@ function eligibility(runId, opts) {
       const endAt = prev.status === 'In Progress' ? Math.max(prev.planned_end, now) : (prev.actual_end || prev.planned_end);
       const fromLoc = prev.status === 'Suspended' ? null : lastLoc(prev.id); const tr = fromLoc ? F.legEst(fromLoc, firstLoc(runId)) : { min: 0 };
       const ready = endAt + prev.clean_min * MIN + tr.min * MIN;
-      if (ready > r.planned_start - r.prep_min * MIN + 60e3) B('TRAVEL_TIME', v.id + ' finishes ' + prev.id + (prev.status === 'In Progress' ? ' (still in progress)' : '') + ' at ' + require('../util').hm(endAt) + ' at ' + (loc(fromLoc) || {}).name + '; with cleaning (' + prev.clean_min + ' min) and ' + tr.min + ' min travel it cannot be ready before ' + require('../util').hm(ready) + '.', v.id);
+      if (ready > r.planned_start - r.prep_min * MIN + 60e3) B('TRAVEL_TIME', v.id + ' finishes ' + prev.id + (prev.status === 'In Progress' ? ' (still in progress)' : '') + ' at ' + require('../util').hm(endAt) + ' at ' + (loc(fromLoc) || {}).name + '; with cleaning (' + prev.clean_min + ' min) and ' + tr.min + ' min travel it is ready at ' + require('../util').hm(ready) + ', needed by ' + require('../util').hm(r.planned_start - r.prep_min * MIN) + ' (' + r.prep_min + ' min preparation before the ' + require('../util').hm(r.planned_start) + ' start).', v.id);
     }
     const next = D.one("SELECT r.* FROM runs r WHERE r.vehicle_id=? AND r.id<>? AND r.status NOT IN ('Cancelled','Draft','Completed','Approved','Closed') AND r.planned_start >= ? ORDER BY r.planned_start LIMIT 1", v.id, runId, r.planned_start);
     if (next && lastLoc(runId) && firstLoc(next.id)) { const tr = F.legEst(lastLoc(runId), firstLoc(next.id)); if (r.planned_end + r.clean_min * MIN + tr.min * MIN > next.planned_start - next.prep_min * MIN + 60e3) B('TRAVEL_TIME_NEXT', v.id + ' would not reach the start of ' + next.id + ' in time (' + tr.min + ' min travel + ' + r.clean_min + ' min cleaning).', v.id); }
@@ -126,6 +126,13 @@ function eligibility(runId, opts) {
         else if (avail < need) (phase === 'plan' && !charge && r.planned_start - now > 2 * HR ? W : B)('EV_RANGE', v.id + ': ~' + Math.round(avail) + ' km available, needs ' + Math.round(need) + ' km (run ' + Math.round(km) + ' km' + (charge ? '' : later ? ' + ' + Math.round(later) + ' km earlier runs' : '') + ' + ' + Math.round(reserve) + ' km safety reserve)' + (phase === 'plan' ? ' — book charging before the run.' : '.'), v.id);
       }
     }
+  }
+  // cortège: every run of the funeral mission must reach the ceremony before it starts (with the standard buffer)
+  const fc = D.one("SELECT c.funeral_at, c.ceremony FROM missions m JOIN cases c ON c.id=m.case_id WHERE m.id=? AND m.kind='Funeral'", r.mission_id);
+  if (fc && fc.funeral_at && fc.ceremony && !['Completed', 'Approved', 'Closed', 'Cancelled'].includes(r.status)) {
+    const l = D.one('SELECT planned_arr FROM legs WHERE run_id=? AND to_loc=? ORDER BY seq LIMIT 1', runId, fc.ceremony), buf = +D.setting('ceremony_buffer_min', 15), hm = require('../util').hm, place = (loc(fc.ceremony) || {}).name || fc.ceremony;
+    if (l && l.planned_arr > fc.funeral_at) (phase === 'plan' ? B : W)('CEREMONY_LATE', (r.role || 'Run') + ' arrives at ' + place + ' at ' + hm(l.planned_arr) + ', after the ceremony starts at ' + hm(fc.funeral_at) + '. Start it at least ' + Math.ceil((l.planned_arr - fc.funeral_at) / MIN + buf) + ' min earlier.');
+    else if (l && l.planned_arr > fc.funeral_at - buf * MIN) W('CEREMONY_TIGHT', (r.role || 'Run') + ' arrives at ' + place + ' at ' + hm(l.planned_arr) + ', less than ' + buf + ' min before the ceremony (' + hm(fc.funeral_at) + ').');
   }
   const drivers = staff.filter(s => s.role === 'Driver');
   if (v && !drivers.length) B('NO_DRIVER', 'No driver is assigned. Every vehicle run that moves must have an eligible driver.');

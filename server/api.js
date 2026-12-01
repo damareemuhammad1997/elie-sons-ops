@@ -77,7 +77,8 @@ r('GET', '/api/dashboard', (ctx, q) => {
   if (ctx.can(P.DISPATCH) || ctx.can(P.CASE_R)) {
     fig('Operations', 'today', 'Vehicle runs today', runs.filter(x => x.planned_start >= d0 && x.planned_start < d1), 'runs');
     fig('Operations', 'active', 'Runs in progress', runs.filter(x => x.status === 'In Progress'), 'runs');
-    fig('Operations', 'overrun', 'Runs past planned completion', runs.filter(x => x.status === 'In Progress' && x.planned_end < now), 'runs');
+    // every run whose planned end has passed and that is not finished, whatever its status (also Planned / Assigned / Awaiting Acknowledgement), any date
+    fig('Operations', 'overrun', 'Runs past planned completion', D.all(`SELECT r.id, r.status, r.vehicle_id, r.planned_start, r.planned_end, r.actual_start, m.case_id, m.name mission, m.branch_id, m.entity_id FROM runs r JOIN missions m ON m.id=r.mission_id WHERE r.planned_end < ? AND r.status NOT IN ('Completed','Approved','Closed','Cancelled') ORDER BY r.planned_end`, now).filter(x => ctx.inScope(x.branch_id, x.entity_id)), 'runs');
     fig('Operations', 'unassigned', 'Runs not fully assigned', runs.filter(x => ['Draft', 'Planned', 'Assigned'].includes(x.status)), 'runs');
     fig('Operations', 'unack', 'Awaiting acknowledgement', runs.filter(x => x.status === 'Awaiting Acknowledgement'), 'runs');
     fig('Operations', 'suspended', 'Suspended (breakdown / incident)', runs.filter(x => x.status === 'Suspended'), 'runs');
@@ -137,12 +138,17 @@ const flowerRead = ctx => { if (!ctx.can(P.FLOWER_ORDER) && !ctx.can(P.FLOWER_SH
    Each save names the revision it was based on; if someone else saved in between, the save is refused with the current
    value (STALE) and the page merges both changes before saving again. */
 const PLANNER_KEYS = ['added', 'removed', 'trips', 'out', 'hist', 'vedit', 'vehicles', 'fuel', 'photos', 'bm', 'bmadd', 'tol', 'causes', 'cause'];
-const plannerRead = ctx => { if (!ctx.can(P.FLEET_R) && !ctx.can(P.CASE_R)) throw new AppError(403, 'FORBIDDEN', 'Your role cannot open the Fleet Planner.'); };
+const plannerRead = ctx => {
+  if (!ctx.can(P.FLEET_R) && !ctx.can(P.CASE_R)) throw new AppError(403, 'FORBIDDEN', 'Your role cannot open the Fleet Planner.');
+  // the preview covers the whole fleet with no branch filter: accounts limited to a branch or entity use the ERP's own (filtered) pages
+  if (scoped(ctx)) throw new AppError(403, 'BRANCH_SCOPED', 'The Fleet Planner preview shows the whole fleet. Your account is limited to your branch, so use Resource Planning and Fleet Management in the ERP.');
+};
 r('GET', '/api/planner/state', (ctx, q) => {
   plannerRead(ctx); const since = +q.since || 0, rows = D.all('SELECT key, value, rev, updated_at, updated_by FROM planner_state WHERE rev > ? ORDER BY rev', since);
   return { rev: (D.one('SELECT MAX(rev) r FROM planner_state') || {}).r || 0, canEdit: ctx.can(P.FLEET_W) || ctx.can(P.DISPATCH), items: Object.fromEntries(rows.map(x => [x.key, { value: since ? undefined : JSON.parse(x.value), rev: x.rev, at: x.updated_at, by: x.updated_by }])) };
 });
 r('PUT', '/api/planner/state/:key', (ctx, q, b, req, p) => D.tx(() => {
+  plannerRead(ctx);
   if (!ctx.can(P.FLEET_W)) ctx.write(P.DISPATCH, 'change the Fleet Planner'); else ctx.write(P.FLEET_W, 'change the Fleet Planner');
   if (!PLANNER_KEYS.includes(p.key)) throw new AppError(400, 'KEY', 'Unknown planner data');
   if (b.value === undefined) throw new AppError(400, 'VALUE', 'Value missing');

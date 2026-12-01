@@ -6,6 +6,8 @@ const O = require('./ops');
 const F = require('./fleet');
 const C = require('./costing');
 const { ymd, hm, MIN, HR, DAY, AppError, round2, hav, rid, num, str } = require('../util');
+/* battery / charge level only exists on electric and plug-in hybrid vehicles; fuel vehicles never record one */
+const hasBattery = power => /Electric|Plug-in/i.test(power || '');
 const sse = require('../services/sse');
 const N = require('../services/notify');
 
@@ -55,7 +57,8 @@ function ack(ctx, runId, empId, at) {
 function readiness(ctx, runId, empId, data, at) {
   const r = getRun(runId); requireDriver(ctx, r, empId); requireStatus(r, ['Confirmed', 'Dispatched'], 'Vehicle readiness');
   const res = inspection(ctx, { vehicleId: r.vehicle_id, runId, empId, kind: 'Pre-trip', items: data.items, remarks: data.remarks, fileId: data.fileId, at });
-  if (data.batteryPct != null) { const p = num(data.batteryPct, 'battery %', { min: 0, max: 100 }); D.update('vehicles', r.vehicle_id, { battery_pct: p, battery_at: at || ctx.now, battery_src: 'Driver reading at readiness check' }); }
+  const pw = (D.one('SELECT power FROM vehicles WHERE id=?', r.vehicle_id) || {}).power || '';
+  if (data.batteryPct != null && hasBattery(pw)) { const p = num(data.batteryPct, 'battery %', { min: 0, max: 100 }); D.update('vehicles', r.vehicle_id, { battery_pct: p, battery_at: at || ctx.now, battery_src: 'Driver reading at readiness check' }); }
   const s = staffOf(runId, empId); if (s && !s.joined_at) D.update('run_staff', s.id, { joined_at: at || ctx.now, status: 'On run' });
   changed(r); return res;
 }
@@ -209,5 +212,5 @@ function suspend(ctx, runId, data, at) {
   O.syncBookings(runId); D.audit(ctx, 'Run', runId, 'Run suspended', { status: 'In Progress' }, { status: 'Suspended', reason, incident: inc.id }); O.missionStatus(r.mission_id, ctx); changed(r);
   return { incident: inc.id };
 }
-module.exports = { PRETRIP_ITEMS, POSTTRIP_ITEMS, ANSWERS, inspection, ack, readiness, odometerReading, odoForRun, start, arrive, depart, custody, complete, participation, suspend, getRun, legsOf, driverOf, changed, setPos };
+module.exports = { hasBattery, PRETRIP_ITEMS, POSTTRIP_ITEMS, ANSWERS, inspection, ack, readiness, odometerReading, odoForRun, start, arrive, depart, custody, complete, participation, suspend, getRun, legsOf, driverOf, changed, setPos };
 function setPos(vehicleId, gps, at, kind, src) { D.update('vehicles', vehicleId, { pos_lat: +gps.lat, pos_lng: +gps.lng, pos_at: gps.at || at, pos_kind: kind, pos_src: src, pos_acc: gps.acc != null ? +gps.acc : null }); }

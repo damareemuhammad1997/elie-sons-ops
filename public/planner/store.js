@@ -58,6 +58,7 @@
 
   /* ---- the planner's storage interface (same as before: get / set) ---- */
   window.PlannerStore = {
+    get canEdit() { return mode === 'local' || canEdit; },
     get(k, d) { if (mode === 'local' || LOCAL_ONLY.includes(k)) return lsGet(k, d); return k in cache ? cache[k] : d; },
     set(k, v) {
       if (mode === 'local' || LOCAL_ONLY.includes(k)) return lsSet(k, v);
@@ -68,12 +69,22 @@
   /* save before the page closes */
   addEventListener('pagehide', () => { for (const k in timers) { clearTimeout(timers[k]); } Object.keys(timers).forEach(k => { if (!busy[k] && !same(base[k], cache[k]) && tok) try { fetch('/api/planner/state/' + encodeURIComponent(k), { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ value: cache[k], rev: rev[k] || 0 }) }); } catch (e) { } }); });
 
+  /* ---- view-only roles (auditor, executive…): every control that changes the planner is hidden and blocked here;
+     the server refuses their saves in any case (READ_ONLY / FORBIDDEN) ---- */
+  const RO_SEL = '[data-new],[data-edit],[data-assign],[data-addveh],[data-editveh],[data-renew],[data-editph],[data-editout],[data-sw],[data-addroute],[data-rmph],[data-mainph],[data-okcause],[data-astart],[data-apause],[data-aresume],[data-aend],[data-afuel],#mSave';
+  const RO_INPUT = '[data-photo],[data-bmk],[data-bmm],[data-tol],[data-cause]';
+  const viewOnly = () => mode === 'shared' && !canEdit;
+  function lockInputs(root) { if (viewOnly()) (root || document).querySelectorAll(RO_INPUT).forEach(i => { i.disabled = true; i.title = 'View only'; }); }
+  const block = e => { if (!viewOnly()) return; const t = e.target.closest && e.target.closest(e.type === 'click' ? RO_SEL : e.type === 'submit' ? 'form' : RO_INPUT); if (!t) return; e.preventDefault(); e.stopImmediatePropagation(); status('readonly-view'); };
+  ['click', 'submit', 'change', 'input'].forEach(t => document.addEventListener(t, block, true));
+
   /* ---- status bar ---- */
   const bar = document.createElement('div'); bar.id = 'psbar'; bar.setAttribute('role', 'status');
   const css = document.createElement('style');
   css.textContent = `#psbar{position:fixed;right:12px;bottom:12px;z-index:3000;max-width:min(460px,calc(100vw - 24px));background:var(--card,#fff);color:var(--ink,#172033);border:1px solid var(--line,#e2e6ec);border-radius:8px;box-shadow:0 6px 24px rgba(16,38,74,.18);padding:8px 12px;font:14px/1.4 "Source Sans 3",system-ui,sans-serif;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #psbar .dot{width:9px;height:9px;border-radius:50%;background:var(--ok,#1d7a46);flex:none}#psbar.warn .dot{background:var(--warn,#9a5b00)}#psbar.err .dot{background:var(--red,#b0261c)}
 #psbar button,#psbar a{font:inherit;font-weight:600;border:1px solid var(--line,#e2e6ec);background:var(--sky,#eef2f8);color:var(--ink,#172033);border-radius:6px;padding:4px 10px;cursor:pointer;text-decoration:none}
+body.ro [data-new],body.ro [data-edit],body.ro [data-assign],body.ro [data-addveh],body.ro [data-editveh],body.ro [data-renew],body.ro [data-editph],body.ro [data-editout],body.ro [data-sw],body.ro [data-addroute],body.ro [data-rmph],body.ro [data-mainph],body.ro [data-okcause],body.ro [data-astart],body.ro [data-apause],body.ro [data-aresume],body.ro [data-aend],body.ro [data-afuel],body.ro #mSave{display:none!important}
 #pslog{position:fixed;inset:0;z-index:3100;background:rgba(16,38,74,.55);display:flex;align-items:center;justify-content:center;padding:16px}
 #pslog form{background:var(--card,#fff);color:var(--ink,#172033);border-radius:10px;padding:22px;width:min(380px,100%);display:flex;flex-direction:column;gap:8px;font:15px "Source Sans 3",system-ui,sans-serif}
 #pslog h2{margin:0;font:600 24px "Cormorant Garamond",Georgia,serif;color:var(--deep,#10264a)}#pslog input{min-height:42px;padding:6px 10px;border:1px solid var(--line,#e2e6ec);border-radius:6px;font:inherit}
@@ -84,6 +95,7 @@
     clearTimeout(hideT); bar.className = ''; bar.hidden = false;
     const who = me ? ' · ' + esc(me.username) : '';
     if (s === 'local') { bar.className = 'warn'; bar.innerHTML = '<span class="dot"></span><span>Sample data in <b>this browser only</b> — others will not see your changes.</span><button type="button" data-ps="login">Sign in to share</button>'; return; }
+    if (s === 'readonly-view') { bar.className = 'warn'; bar.innerHTML = '<span class="dot"></span><span>Shared planner · <b>view only</b> for your role' + (me ? ' (' + esc(me.role) + ')' : '') + '. Bookings and vehicles cannot be changed.</span>'; return; }
     if (s === 'readonly') { bar.className = 'warn'; bar.innerHTML = '<span class="dot"></span><span>Shared planner · your role can view but not change it' + who + '. This change was not saved.</span>'; return; }
     if (s === 'saving') { bar.innerHTML = '<span class="dot"></span><span>Saving to the shared database…</span>'; return; }
     if (s === 'error') { bar.className = 'err'; bar.innerHTML = '<span class="dot"></span><span>Not saved: ' + esc(msg) + '</span><button type="button" data-ps="retry">Try again</button>'; return; }
@@ -131,12 +143,15 @@
     for (let tries = 0; tries < 3; tries++) {
       if (!tok && !(await login())) break;
       try { me = await api('GET', '/api/me'); await load(); break; }
-      catch (e) { if (e.status === 401) { tok = null; try { sessionStorage.removeItem('es-erp-token'); } catch (x) { } continue; } if (e.status === 403) { alertLocal = e.message; break; } alertLocal = 'Could not reach the shared database (' + e.message + ').'; break; }
+      catch (e) {
+        if (e.status === 401) { tok = null; try { sessionStorage.removeItem('es-erp-token'); } catch (x) { } continue; }
+        if (e.status === 403) return refused(e);
+        alertLocal = 'Could not reach the shared database (' + e.message + ').'; break;
+      }
     }
     startPlanner();
     if (mode === 'local') { status('local'); if (alertLocal) bar.querySelector('span:nth-child(2)').insertAdjacentHTML('afterbegin', esc(alertLocal) + ' '); return; }
-    status(canEdit ? 'ok' : 'readonly-view');
-    if (!canEdit) { bar.className = 'warn'; bar.innerHTML = '<span class="dot"></span><span>Shared planner · view only for your role (' + esc(me.role) + ').</span>'; }
+    if (canEdit) status('ok'); else { document.body.classList.add('ro'); status('readonly-view'); lockInputs(); new MutationObserver(() => lockInputs()).observe(document.body, { childList: true, subtree: true }); }
     /* someone else's changes: offer a refresh */
     setInterval(async () => {
       if (document.hidden) return;
@@ -148,5 +163,11 @@
     }, 20000);
   }
   let alertLocal = '';
+  /* signed in but not allowed (e.g. an account limited to one branch: this preview covers the whole fleet) → the ERP's own pages */
+  function refused(e) {
+    const scoped = e.code === 'BRANCH_SCOPED', w = document.createElement('div'); w.id = 'pslog';
+    w.innerHTML = `<form><h2>Fleet Planner</h2><p style="margin:0">${esc(e.message)}</p>${scoped ? '<p style="margin:0;color:var(--mute,#5a6577)">Opening the fleet and planning pages for your branch…</p>' : ''}<a class="pri" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="/erp/#/${scoped ? 'planning/calendar' : 'dashboard/home'}">${scoped ? 'Open Resource Planning' : 'Back to the ERP'}</a><a class="lnk" style="text-align:center" href="/erp/#/fleet/vehicles">${scoped ? 'Fleet Management (your branch)' : ''}</a></form>`;
+    document.body.appendChild(w); if (scoped) setTimeout(() => { location.replace('/erp/#/planning/calendar'); }, 2500);
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

@@ -12,6 +12,8 @@
   let lang = 'en'; try { lang = localStorage.getItem('es-lang') || (navigator.language || '').slice(0, 2) === 'fr' && 'fr' || 'en'; } catch (e) { }
   const fd = ms => { if (ms == null || ms === '') return '—'; if (typeof ms === 'string') ms = Date.parse(ms + 'T00:00:00Z') - TZ; const d = new Date(ms + TZ); return d.getUTCDate() + ' ' + MON[lang][d.getUTCMonth()] + ' ' + d.getUTCFullYear(); };
   const fdt = ms => ms == null ? '—' : fd(ms) + ' ' + hm(ms);
+  // a time window: the end shows its own date whenever it falls on another day than the start ("30 Nov 2026 22:10–1 Dec 2026 00:40")
+  const span = (a, b) => a == null ? '—' : fdt(a) + '–' + (b == null ? '…' : fd(a) === fd(b) ? hm(b) : fdt(b));
   const dur = min => { min = Math.round(min || 0); return Math.floor(min / 60) + 'h' + pad(min % 60); };
   const rs = v => v == null ? '—' : 'Rs ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const rs0 = v => v == null ? '—' : 'Rs ' + Math.round(v).toLocaleString('en-US');
@@ -28,6 +30,19 @@
     'Acknowledge assignment': "Confirmer l'affectation", 'Confirm vehicle readiness': 'Confirmer que le véhicule est prêt', 'Enter starting odometer': 'Saisir le compteur de départ', 'Start vehicle run': 'Démarrer le trajet', 'Confirm arrival': "Confirmer l'arrivée", 'Verify collection': 'Vérifier la prise en charge', 'Verify handover': 'Vérifier la remise', 'Depart': 'Départ', 'Enter ending odometer': "Saisir le compteur d'arrivée", 'Complete vehicle run': 'Terminer le trajet', 'Join run': 'Rejoindre le trajet', 'Leave run': 'Quitter le trajet',
     'Pending': 'En attente', 'Synchronised': 'Synchronisé', 'Rejected': 'Rejeté', 'Retry': 'Nouvel essai', 'Sync queue': "File d'attente", 'Tracking active': 'Suivi actif', 'Tracking off': 'Suivi désactivé', 'just now': "à l'instant", 'Scan code': 'Scanner le code', 'Notifications': 'Notifications', 'Profile': 'Profil', 'Expense': 'Dépense', 'Fuel': 'Carburant', 'Charging': 'Recharge', 'Language': 'Langue', 'Biometric unlock': 'Déverrouillage biométrique', 'Enable notifications': 'Activer les notifications'
   };
+  // labels added in version 7.4 (QA pass of 30 Nov – 1 Dec 2026)
+  Object.assign(FR, {
+    'QC check-in': 'Contrôle QC à l’entrée', 'Approve preparation checklist': 'Approuver la liste de préparation', 'Complete QC checklist': 'Terminer la liste de contrôle QC', 'Move in cold room': 'Déplacer en chambre froide', 'Place in cold room': 'Mettre en chambre froide',
+    'Release to the family or funeral home': 'Remettre à la famille ou au funérarium', 'Release to transfer team': 'Remettre à l’équipe de transfert', 'not recorded': 'non enregistré', 'not applicable to this service': 'sans objet pour ce service',
+    'battery': 'batterie', 'ago': 'auparavant', 'Driver reading at readiness check': 'Relevé du chauffeur au contrôle de départ', 'Charging session': 'Session de recharge', 'Staff reading': 'Relevé du personnel', 'running late': 'en retard', 'expected end': 'fin prévue',
+    'Contract': 'Contrat', 'Service': 'Service', 'Identity verified': 'Identité vérifiée', 'Checklist': 'Liste de contrôle', 'Open items': 'Points ouverts', 'Embalmer': 'Thanatopracteur', 'Embalming to be done': 'Thanatopraxie à faire', 'Cold room place': 'Emplacement en chambre froide',
+    'Released to': 'Remis à', 'Role': 'Rôle', 'Scope': 'Périmètre', 'Active': 'Actif', 'Password': 'Mot de passe', 'Authenticator': 'Authentificateur', 'Funeral': 'Funérailles', 'Collection': 'Levée du corps', 'Deceased': 'Défunt', 'Entity': 'Entité', 'Planned start': 'Début prévu', 'Planned end': 'Fin prévue',
+    'Size': 'Taille', 'Note': 'Note', 'Km': 'Km', 'none': 'aucun', 'none (non-contractual)': 'aucun (hors contrat)', 'yes': 'oui', 'no': 'non', 'ticked': 'cochés', 'Before': 'Avant', 'After': 'Après',
+    'Reference': 'Référence', 'State': 'État', 'Actual start': 'Début réel', 'Actual end': 'Fin réelle', 'Registration': 'Immatriculation', 'Reasons': 'Motifs', 'Type': 'Type', 'Expiry date': 'Date d’expiration', 'Item': 'Élément', 'Due at': 'Échéance à', 'Due date': 'Date d’échéance',
+    'Km left': 'Km restants', 'Days left': 'Jours restants', 'Odometer': 'Compteur', 'Odometer basis': 'Base du compteur', 'estimated': 'estimé', 'verified': 'vérifié', 'Distance': 'Distance', 'Complete': 'Complet', 'Missing': 'Manquant', 'Category': 'Catégorie', 'Supplier': 'Fournisseur',
+    'Affected booking': 'Réservation affectée', 'Resource': 'Ressource', 'Delayed run': 'Trajet retardé', 'Overlap': 'Chevauchement', 'Code': 'Code', 'Error': 'Erreur', 'Severity': 'Gravité', 'Reported': 'Signalé', 'Flags': 'Alertes', 'Time': 'Heure', 'No records.': 'Aucun enregistrement.', 'day': 'jour', 'days': 'jours',
+    'Enter the name of the deceased.': 'Saisissez le nom du défunt.', 'Choose the service type.': 'Choisissez le type de service.', 'The date of death cannot be in the future.': 'La date du décès ne peut pas être dans le futur.', 'Correct the highlighted fields to continue.': 'Corrigez les champs signalés pour continuer.'
+  });
   function T(k) { return lang === 'fr' && FR[k] || k; }
   function setLang(l) { lang = l === 'fr' ? 'fr' : 'en'; try { localStorage.setItem('es-lang', lang); } catch (e) { } document.documentElement.lang = lang; }
   /* API client */
@@ -46,5 +61,28 @@
   }
   function fileToB64(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(file); }); }
   async function upload(api, file, purpose) { if (!file) return null; const mime = /\.glb$/i.test(file.name) ? 'model/gltf-binary' : file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/jpeg'); const data = await fileToB64(file); return (await api('POST', '/api/files', { name: file.name, mime, data, purpose })).id; }
-  g.ES = { esc, ymd, hm, localIso, fromLocal, fd, fdt, dur, rs, rs0, n1, ago, T, setLang, get lang() { return lang; }, makeApi, upload, fileToB64 };
+  /* History / audit values in words: field labels, yes/no, dates, "none" — never null, undefined or JSON on screen. */
+  const CH_LABEL = { contract: 'Contract', contract_no: 'Contract', service: 'Service', service_type: 'Service', idVerified: 'Identity verified', checklist: 'Checklist', missing: 'Open items', embalmer: 'Embalmer', embalming: 'Embalming to be done',
+    place: 'Cold room place', to: 'Released to', run: 'Run', status: 'Status', reason: 'Reason', role: 'Role', scope: 'Scope', active: 'Active', password: 'Password', mfa: 'Authenticator', funeral_at: 'Funeral', collect_at: 'Collection',
+    deceased: 'Deceased', branch_id: 'Branch', entity_id: 'Entity', vehicle_id: 'Vehicle', emp_id: 'Employee', planned_start: 'Planned start', planned_end: 'Planned end', size: 'Size', note: 'Note', km: 'Km', amount: 'Amount', gross: 'Amount' };
+  const CH_NONE = { contract: 'none (non-contractual)', contract_no: 'none (non-contractual)' };
+  const chLabel = k => T(CH_LABEL[k] || String(k).replace(/_id$/, '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()));
+  function chValue(k, x) {
+    if (x == null || x === '') return esc(T(CH_NONE[k] || 'none'));
+    if (typeof x === 'boolean') return esc(T(x ? 'yes' : 'no'));
+    if (typeof x === 'number' && /^(cost|total|amount|gross|net|vat|budget|price|fee)$/i.test(k)) return esc(rs(x));
+    if (typeof x === 'number') return x > 946684800000 && x < 4102444800000 ? fdt(x) : esc(x.toLocaleString('en-GB'));
+    if (typeof x === 'string') return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(x) ? fdt(fromLocal(x.slice(0, 16))) : esc(x.length > 160 ? x.slice(0, 157) + '…' : x);
+    if (Array.isArray(x)) return x.length ? x.map(v => chValue(k, v)).join('; ') : esc(T('none'));
+    const vals = Object.values(x);
+    if (vals.length && vals.every(v => typeof v === 'boolean')) // a checklist: ticked and open items as a short list
+      return `${vals.filter(Boolean).length}/${vals.length} ${esc(T('ticked'))}<ul class="chl">${Object.entries(x).map(([i, ok]) => `<li class="${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${esc(i)}</li>`).join('')}</ul>`;
+    return Object.entries(x).filter(([, v]) => v !== undefined).map(([kk, v]) => esc(chLabel(kk)) + ': ' + chValue(kk, v)).join('; ');
+  }
+  function changeText(json) {
+    let v; try { v = JSON.parse(json); } catch (e) { return esc(json); }
+    if (v && typeof v === 'object' && !Array.isArray(v)) return Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => esc(chLabel(k)) + ': ' + chValue(k, x)).join(', ');
+    return chValue('', v);
+  }
+  g.ES = { esc, ymd, hm, localIso, fromLocal, fd, fdt, span, changeText, dur, rs, rs0, n1, ago, T, setLang, get lang() { return lang; }, makeApi, upload, fileToB64 };
 })(window);

@@ -8,6 +8,7 @@
     "start": "node --no-warnings server/server.js",
     "reset": "node --no-warnings server/cli.js reset",
     "uat": "node --no-warnings tests/uat.js",
+    "test": "node --no-warnings tests/run_all.js",
     "backup": "node --no-warnings server/cli.js backup",
     "restore": "node --no-warnings server/cli.js restore"
   },

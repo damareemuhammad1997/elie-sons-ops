@@ -28,9 +28,12 @@
   let me = null, sel = 0;
   try { const s = new URLSearchParams(location.search).get('m') || sessionStorage.getItem('es-home-sel'); const i = MODS.findIndex(m => m.k === s); if (i >= 0) sel = i; } catch (e) { }
   const allowed = m => !me || !m.nav || m.nav.some(n => (me.nav || []).includes(n));
+  /* an account limited to one branch or entity gets the ERP's own fleet and planning pages (filtered to its branch) instead of the planner preview */
+  const ERP_FLEET = { t: 'Fleet & Planning', href: '/erp/#/planning/calendar', tag: null, d: 'Resource calendar, live tracking, vehicles, compliance, maintenance and fuel for your branch.', links: [['Resource calendar', '/erp/#/planning/calendar'], ['Live tracking', '/erp/#/planning/tracking'], ['Vehicles', '/erp/#/fleet/vehicles'], ['Compliance', '/erp/#/fleet/compliance'], ['Maintenance', '/erp/#/fleet/maintenance'], ['Fuel & electricity', '/erp/#/fleet/energy']] };
+  const view = m => m.k === 'planner' && me && (me.branchScope !== '*' || me.entityScope !== '*') ? Object.assign({}, m, ERP_FLEET) : m;
   const svg = (k, cls) => `<svg viewBox="0 0 48 48" aria-hidden="true"${cls ? ` class="${cls}"` : ''}>${ICON[k]}</svg>`;
   function draw() {
-    stage.innerHTML = MODS.map((m, i) => {
+    stage.innerHTML = MODS.map((m0, i) => { const m = view(m0);
       const ok = allowed(m);
       return `<div class="card${ok ? '' : ' off'}" role="option" aria-selected="false" data-i="${i}" id="mod-${m.k}" style="animation-delay:${i * 60}ms">
         <div class="row"><div class="ic">${svg(m.i)}</div><div><h2>${esc(m.t)}</h2>${!ok ? '<span class="tag no">Not in your role</span>' : m.tag ? `<span class="tag ${m.tag[0]}">${esc(m.tag[1])}</span>` : ''}</div></div>
@@ -38,7 +41,7 @@
         ${m.links.length ? `<div class="links">${m.links.map(l => `<a href="${esc(l[1])}" tabindex="-1">${esc(l[0])}</a>`).join('')}</div>` : ''}
         <a class="enter" href="${esc(m.href)}" tabindex="-1">Enter ${esc(m.t)} →</a></div>`;
     }).join('');
-    dock.innerHTML = MODS.map((m, i) => `<button type="button" data-i="${i}" aria-pressed="false" class="${allowed(m) ? '' : 'off'}" title="${esc(m.t)}">${svg(m.i)}<span>${esc(m.t)}</span></button>`).join('');
+    dock.innerHTML = MODS.map((m, i) => `<button type="button" data-i="${i}" aria-pressed="false" class="${allowed(m) ? '' : 'off'}" title="${esc(view(m).t)}">${svg(m.i)}<span>${esc(view(m).t)}</span></button>`).join('');
     mark(sel); requestAnimationFrame(() => go(sel, true));
   }
   function mark(i) {
@@ -60,7 +63,7 @@
     if (e.target.closest('input,select,textarea')) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); go(sel + 1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); go(sel - 1); }
-    else if (e.key === 'Enter' && !e.target.closest('a,button')) { const m = MODS[sel]; if (allowed(m)) location.href = m.href; }
+    else if (e.key === 'Enter' && !e.target.closest('a,button')) { const m = MODS[sel]; if (allowed(m)) location.href = view(m).href; }
     else if (/^[1-9]$/.test(e.key) && +e.key <= MODS.length) go(+e.key - 1);
   });
   addEventListener('resize', () => go(sel, true));

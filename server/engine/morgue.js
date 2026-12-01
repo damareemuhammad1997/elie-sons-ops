@@ -23,6 +23,14 @@ const DEFAULT_CHECKLISTS = {
   prep: ['Preparation instructions checked against the fiche de morgue', 'Embalming decision recorded', 'Clothing and presentation instructions confirmed', 'Embalmer assigned'],
   ready: ['Bathing done', 'Embalming done (or not required)', 'Dressed as instructed', 'Presentation and cosmetics done', 'Final identity check — tag still in place', 'Placed in coffin or on stretcher as instructed']
 };
+/* One source of truth for which stages and QC actions apply to a service. A "Collection only" service ends at the morgue:
+   the body is collected, brought to the P.A.S morgue and released to the family or the next funeral home — no QC
+   preparation, cold room or funeral site. Every other service goes through all stages. */
+const QC_ACTIONS = ['checkin', 'prep_approved', 'ready', 'cold_room', 'released'];
+const isCollectionOnly = serviceType => /Collection only/i.test(serviceType || '');
+function applies(serviceType) {
+  return isCollectionOnly(serviceType) ? { stages: ['registered', 'to_morgue', 'at_morgue', 'completed'], actions: ['released'] } : { stages: STAGES.map(s => s.key), actions: QC_ACTIONS.slice() };
+}
 const checklists = () => Object.assign({}, DEFAULT_CHECKLISTS, D.setting('qc_checklists', {}) || {});
 const events = caseId => D.all('SELECT * FROM morgue_events WHERE case_id=? ORDER BY at, rowid', caseId).map(e => Object.assign(e, { data: D.J(e.data, {}) }));
 const locName = id => id ? ((D.one('SELECT name FROM locations WHERE id=?', id) || {}).name || id) : null;
@@ -48,9 +56,10 @@ function status(c) {
   }
   // 3–5 — the QC Officer's steps
   const e = k => ev.find(x => x.kind === k);
-  if (e('checkin')) { at.checkin = e('checkin').at; info.checkin = 'By ' + e('checkin').username + (e('checkin').data.idVerified ? ' · identity verified' : ' · identity NOT scanned: ' + (e('checkin').note || '')); }
-  if (e('prep_approved')) { at.prep = e('prep_approved').at; info.prep = 'Approved by ' + e('prep_approved').username + (e('prep_approved').data.embalmer ? ' · embalmer ' + e('prep_approved').data.embalmer : ''); }
-  if (e('ready')) { at.ready = e('ready').at; info.ready = 'Checklist completed by ' + e('ready').username; }
+  const open = x => ((x.data.missing || []).length ? ' · open items: ' + x.data.missing.join('; ') : '') + (x.note ? ' · note: ' + x.note : '');
+  if (e('checkin')) { const x = e('checkin'); at.checkin = x.at; info.checkin = 'By ' + x.username + (x.data.idVerified ? ' · identity verified' : ' · identity NOT scanned') + open(x); }
+  if (e('prep_approved')) { const x = e('prep_approved'); at.prep = x.at; info.prep = 'Approved by ' + x.username + (x.data.embalmer ? ' · embalmer ' + x.data.embalmer : '') + (x.data.embalming ? ' · embalming to be done' : '') + open(x); }
+  if (e('ready')) { const x = e('ready'); at.ready = x.at; info.ready = 'Checklist completed by ' + x.username + ((x.data.missing || []).length ? '' : ' · all items ticked') + open(x); }
   // 6 — cold room, released to the transfer team, or a vehicle collecting at the morgue after it was ready
   const cold = ev.filter(x => x.kind === 'cold_room').pop(), rel = e('released');
   const leftMorgue = fh ? ho.find(h => h.kind === 'Collection' && h.location_id === fh && (!at.at_morgue || h.at >= at.at_morgue)) : null;
@@ -64,12 +73,15 @@ function status(c) {
   if (site) { const a = legs.find(l => (l.to_loc === c.ceremony || l.to_loc === c.cemetery) && l.actual_arr && (!at.at_morgue || l.actual_arr > at.at_morgue)); if (a) { at.at_site = a.actual_arr; info.at_site = locName(a.to_loc); } }
   // 8 — handed over at the cemetery / crematorium, or the case is closed
   const done = c.cemetery && ho.find(h => h.kind === 'Handover' && h.location_id === c.cemetery);
-  if (done) { at.completed = done.at; info.completed = (/Cremation/i.test(c.service_type) ? 'Cremation' : 'Burial') + ' handover at ' + locName(c.cemetery); }
+  const ap = applies(c.service_type);
+  if (isCollectionOnly(c.service_type) && rel) { at.completed = rel.at; info.completed = 'Released to ' + rel.data.to + ' by ' + rel.username + (rel.note ? ' · note: ' + rel.note : ''); }
+  else if (done) { at.completed = done.at; info.completed = (/Cremation/i.test(c.service_type) ? 'Cremation' : 'Burial') + ' handover at ' + locName(c.cemetery); }
   else if (c.status === 'Closed' || (/Collection only/i.test(c.service_type) && ['Completed', 'Closed'].includes(c.status))) { at.completed = (D.one("SELECT MAX(at) t FROM audit_log WHERE entity='Funeral case' AND ref=? AND action='Status derived'", c.id) || {}).t || at.at_morgue || c.registered; info.completed = 'Case ' + c.status.toLowerCase(); }
   if (c.status === 'Cancelled') info.cancelled = true;
+  const na = STAGES.map(s => s.key).filter(k => !ap.stages.includes(k));
+  na.forEach(k => { if (at[k]) { info[k] = 'Recorded although not applicable to this service: ' + iso(at[k]) + (info[k] ? ' · ' + info[k] : ''); delete at[k]; } });
   let cur = 0; STAGES.forEach(s => { if (at[s.key]) cur = s.n; });
   // stages passed without a record (e.g. hearse left the morgue with no QC check-in) are shown as skipped
-  const na = /Collection only/i.test(c.service_type || '') ? ['checkin', 'prep', 'ready', 'cold_or_way', 'at_site'].filter(k => !at[k]) : []; // a collection-only service ends at the morgue
   const skipped = STAGES.filter(s => s.n > 0 && s.n < cur && !at[s.key] && !na.includes(s.key)).map(s => s.key);
   const stage = STAGES[cur];
   if (cur === 0) { const tr = D.one("SELECT status FROM transfer_requests WHERE case_id=? AND status IN ('Requested','Allocated') ORDER BY requested_at DESC LIMIT 1", c.id);
@@ -77,7 +89,13 @@ function status(c) {
     info.registered = !c.intake_status || c.intake_status === 'Active' ? (planned && !tr ? 'Active — collection planned ' + iso(planned) : tr ? (tr.status === 'Requested' ? 'Active — transfer requested from the QC Officer' : 'Active — transfer team allocated') : 'Active — transfer not yet requested') : c.intake_status === 'New' ? 'New call — waiting for Sales Operation' : 'Sorted by Sales' + (c.sfr_id ? ', SFR assigned' : '') + ' — not yet activated'; }
   return { stage: stage.n, key: stage.key, label: cur === 6 && info.where === 'cold_room' ? 'In cold room' : cur === 6 ? 'On the way to the funeral' : cur === 0 ? 'Case registered — ' + info.registered.replace(/^Active — /, 'active, ') : stage.label, since: at[stage.key] || null, skipped,
     stages: STAGES.map(s => ({ n: s.n, key: s.key, label: s.label, short: s.short, at: at[s.key] || null, info: info[s.key] || null, skipped: skipped.includes(s.key), na: na.includes(s.key) })),
-    morgue: ev, next: nextStep(cur, c, info), cancelled: !!info.cancelled };
+    morgue: ev, next: nextStep(cur, c, info), cancelled: !!info.cancelled, collectionOnly: isCollectionOnly(c.service_type), actions: info.cancelled || ['Cancelled', 'Closed'].includes(c.status) || (!isCollectionOnly(c.service_type) && (c.status === 'Completed' || cur >= 7 || (cur === 6 && info.where === 'on_way'))) ? [] : nextActions(ev, ap) }; // no QC step once the body has left the morgue; a collection-only service ends with the release
+}
+/** QC actions the QC Officer can record now, in sequence, for this service. */
+function nextActions(ev, ap) {
+  const has = k => ev.some(x => x.kind === k);
+  if (!ap.actions.includes('checkin')) return ap.actions.filter(a => !has(a));
+  return !has('checkin') ? ['checkin'] : !has('prep_approved') ? ['prep_approved'] : !has('ready') ? ['ready'] : ['cold_room'].concat(has('released') ? [] : ['released']);
 }
 function nextStep(cur, c) {
   if (cur === 0 && c.intake_status === 'New') return 'Sales Operation: sort by client type and assign the SFR';
@@ -103,7 +121,8 @@ function record(ctx, caseId, b) {
     const c = D.one('SELECT * FROM cases WHERE id=?', caseId); if (!c) throw new AppError(404, 'NOT_FOUND', 'Case not found');
     ctx.scope(c.branch_id, c.entity_id);
     if (['Cancelled', 'Closed'].includes(c.status)) throw new AppError(409, 'CASE_CLOSED', 'This case is ' + c.status.toLowerCase() + '.');
-    const kind = String(b.action || ''), ev = events(caseId), has = k => ev.some(x => x.kind === k), CL = checklists();
+    const kind = String(b.action || ''), ev = events(caseId), has = k => ev.some(x => x.kind === k), CL = checklists(), ap = applies(c.service_type);
+    if (QC_ACTIONS.includes(kind) && !ap.actions.includes(kind)) throw new AppError(409, 'NOT_APPLICABLE', 'This QC step does not apply to a ' + c.service_type + ' service: the body is released to the family or the next funeral home from the morgue.');
     const need = (k, what) => { if (!has(k)) throw new AppError(409, 'OUT_OF_SEQUENCE', what); };
     const ticks = list => { const got = b.checklist || {}; const miss = list.filter(i => !got[i]); if (miss.length && !String(b.note || '').trim()) throw new AppError(400, 'CHECKLIST_INCOMPLETE', 'Tick every item, or explain in the note: ' + miss.join('; ') + '.'); return { checklist: Object.fromEntries(list.map(i => [i, !!got[i]])), missing: miss }; };
     const now = ctx.now, data = {};
@@ -124,12 +143,14 @@ function record(ctx, caseId, b) {
     } else if (kind === 'cold_room') {
       need('ready', 'Complete the QC checklist first.'); data.place = str(b.place, 'Cold room place (e.g. CR-1 / tray 4)', { max: 60 });
     } else if (kind === 'released') {
-      need('ready', 'Complete the QC checklist first.'); if (has('released')) throw new AppError(409, 'ALREADY_DONE', 'Already released.');
-      data.to = str(b.to, 'Released to (transfer team or hearse driver)', { max: 120 }); if (b.runId) data.run = String(b.runId);
+      if (isCollectionOnly(c.service_type)) { if (!status(c).stages[2].at && !String(b.note || '').trim()) throw new AppError(409, 'NOT_ARRIVED', 'No arrival at the morgue is recorded for this case. Explain in the note.'); }
+      else need('ready', 'Complete the QC checklist first.');
+      if (has('released')) throw new AppError(409, 'ALREADY_DONE', 'Already released.');
+      data.to = str(b.to, isCollectionOnly(c.service_type) ? 'Released to (family member or funeral home)' : 'Released to (transfer team or hearse driver)', { max: 120 }); if (b.runId) data.run = String(b.runId);
     } else throw new AppError(400, 'ACTION', 'Unknown QC step.');
     const id = rid('MG'), note = b.note ? String(b.note).slice(0, 1000) : null;
     D.insert('morgue_events', { id, case_id: caseId, kind, at: now, user_id: ctx.user.id, username: ctx.user.username, data: JSON.stringify(data), note });
-    D.audit(ctx, 'Funeral status', caseId, 'QC — ' + ({ checkin: 'body checked in', prep_approved: 'preparation checklist approved', ready: 'QC checklist completed', cold_room: 'placed in cold room', released: 'released to transfer team' })[kind], null, data, note);
+    D.audit(ctx, 'Funeral status', caseId, 'QC — ' + ({ checkin: 'body checked in', prep_approved: 'preparation checklist approved', ready: 'QC checklist completed', cold_room: 'placed in cold room', released: isCollectionOnly(c.service_type) ? 'released to the family or funeral home' : 'released to transfer team' })[kind], null, data, note);
     if (kind === 'checkin' && !data.idVerified) N.notify({ role: 'Operations Manager', title: 'Body checked in without identity scan — ' + caseId, body: note || '', prio: 'High', link: 'case:' + caseId, dedupe: 'qcid:' + caseId });
     if ((data.missing || []).length) N.notify({ role: 'Operations Manager', title: 'QC checklist with open items — ' + caseId, body: data.missing.join('; ') + (note ? ' · ' + note : ''), link: 'case:' + caseId, dedupe: 'qcmiss:' + id });
     require('../services/sse').change('case', caseId);
@@ -159,4 +180,4 @@ function overview(ctx, q) {
   const counts = STAGES.map(s => ({ n: s.n, short: s.short, label: s.label, count: out.filter(x => x.stage === s.n).length }));
   return { now: Date.now(), stages: STAGES, counts, cases: out };
 }
-module.exports = { STAGES, status, record, overview, checkLeaving, checklists, events };
+module.exports = { applies, QC_ACTIONS, STAGES, status, record, overview, checkLeaving, checklists, events };
