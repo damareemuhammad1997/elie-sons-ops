@@ -17,6 +17,14 @@ All names and figures in the sample data are synthetic.
 
 To start again with clean sample data: stop the system, then run `RESET-TEST-DATA-WINDOWS.bat` (Windows) or `node server/cli.js reset` (Mac).
 
+## 1a. Module launcher and Fleet Planner
+
+- **Launcher:** http://localhost:8080/ now opens the module launcher (`/home/`). Move between modules with the arrow buttons, the icon row or the ← → keys, then press **Enter**. If you are signed in to the ERP in the same browser, your name is shown and modules outside your role are greyed out.
+- **Fleet Planner (preview)** at `/planner/`: vehicle gallery with photos, add/edit vehicles, insurance / road tax / fitness reminders, bookings calendar (day, week, month, no double booking), drivers on duty and availability, live tracking on a Mauritius road map, servicing & repairs (off-the-road switch), vehicle cost report, destination benchmark with reconciliation, and a driver-app preview.
+- In the ERP sidebar, **Fleet Management** and **Resource Planning** now open the Fleet Planner (marked ↗). The ERP's own fleet pages are unchanged and still open from their addresses (for example `/erp/#/fleet/vehicles`) and from the Planner's sidebar, because dispatch, compliance checks and costing use those records.
+- The Fleet Planner currently runs on **sample data kept in the browser**; it is not yet linked to the server database. Linking it to the ERP's vehicles, runs, staff and costs is the next step.
+- Road map data in `public/planner/map.json` is © OpenStreetMap contributors (ODbL). The map library is Leaflet 1.9.4 (BSD-2-Clause), stored in `public/shared/vendor/leaflet/` so no internet is needed for it.
+
 ## 2. Sign in
 
 All test accounts use the password **ElieSons2026**.
@@ -98,6 +106,8 @@ Please record defects in the "Defect ref / Corrective action / Retest" columns o
 ## 8. Folder overview
 
 ```
+public/home/     module launcher (kiosk start page)
+public/planner/  Fleet Planner module (preview, sample data)
 public/erp/      ERP (HTML, CSS, JavaScript)
 public/m/        Fleet Connect mobile app (HTML, CSS, JavaScript, service worker, manifest)
 public/shared/   shared helpers (API client, formatting, French/English)

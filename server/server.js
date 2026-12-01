@@ -79,7 +79,8 @@ function readJson(req) {
   return new Promise((resolve, reject) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > 15 * 1024 * 1024) { reject(new AppError(413, 'TOO_LARGE', 'Request too large')); req.destroy(); } else ch.push(c); }); req.on('end', () => { if (!n) return resolve({}); try { resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch (e) { reject(new AppError(400, 'INVALID_JSON', 'Invalid JSON body')); } }); req.on('error', reject); });
 }
 function serveStatic(p, res, done) {
-  if (p === '/' || p === '') return done(302, '', 'text/plain', { Location: '/erp/' });
+  if (p === '/' || p === '') return done(302, '', 'text/plain', { Location: '/home/' });
+  if (p === '/home' || p === '/planner') return done(302, '', 'text/plain', { Location: p + '/' });
   if (/^\/loc\/[A-Za-z0-9_-]{10,}$/.test(p)) p = '/loc/index.html'; // family's location-sharing page (token read by the page)
   if (p === '/m') return done(302, '', 'text/plain', { Location: '/m/' }); if (p === '/erp') return done(302, '', 'text/plain', { Location: '/erp/' });
   let f = path.normalize(path.join(PUB, decodeURIComponent(p)));

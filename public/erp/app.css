@@ -16,7 +16,7 @@ a{color:var(--info)}
 .side{background:var(--navy);color:#dfe7f5;position:sticky;top:0;height:100vh;overflow-y:auto;display:flex;flex-direction:column}
 .brandbox{padding:18px 20px 14px;border-bottom:1px solid rgba(255,255,255,.12)}.brandbox .brand{color:#fff;display:block}.brandbox span{font-size:13px;color:#a9b8d3}
 nav a{display:block;padding:10px 20px;color:#d3ddef;text-decoration:none;border-left:3px solid transparent;font-size:15px}
-nav a:hover{background:rgba(255,255,255,.06)}nav a.on{background:rgba(255,255,255,.1);border-left-color:#fff;color:#fff;font-weight:600}
+nav a:hover{background:rgba(255,255,255,.06)}nav a.allmods{font-size:13.5px;color:#a9b8d3;border-bottom:1px solid rgba(255,255,255,.12)}nav a.on{background:rgba(255,255,255,.1);border-left-color:#fff;color:#fff;font-weight:600}
 .who{margin-top:auto;padding:14px 20px;font-size:13px;color:#a9b8d3;border-top:1px solid rgba(255,255,255,.12)}
 .main{display:flex;flex-direction:column;min-width:0}
 .top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center;padding:10px 22px;flex-wrap:wrap}
