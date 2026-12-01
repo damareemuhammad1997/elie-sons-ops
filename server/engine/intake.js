@@ -163,7 +163,7 @@ function transferPlan(ctx, tr) {
   g.missions.forEach(m => { m.name = 'Transfer ' + from.name + ' → ' + loc(tr.to_loc).name; });
   // the time asked for is the team's arrival at the place of death: leave early enough to drive there
   const r0 = g.missions[0].runs[0], first = r0.legs[0], drive = first ? require('./fleet').legEst(first.from_loc, first.to_loc).min : 0;
-  r0.planned_start = localIso(Math.max(ctx.now, tr.wanted_at - ((r0.prep_min || 15) + drive) * MIN));
+  r0.planned_start = localIso(Math.max(ctx.now, tr.wanted_at - drive * MIN)); // departure from the base so the team arrives when wanted (preparation is before it)
   return { tpl, g };
 }
 function candidates(ctx, reqId) {

@@ -270,7 +270,7 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     const t1 = t0 + 4 * 86400e3, R1 = (await disp('POST', '/api/operations', op([run(t1, 'FL-004', ['E06', 'E08'], [leg('BASE-PL', 'H-VIC'), leg('H-VIC', 'BASE-PL')])], { name: 'V73 move (synthetic)', kind: 'Collection' }))).runs[0];
     await disp('POST', '/api/runs/' + R1 + '/reschedule', { start: iso(t1 - 86400e3), reason: 'V73 earlier' });
     const r = DB().one('SELECT * FROM runs WHERE id=?', R1), st = DB().all('SELECT emp_id, planned_from, planned_to FROM run_staff WHERE run_id=? AND released_at IS NULL', R1);
-    return { pass: st.every(x => x.planned_from === r.planned_start && x.planned_to <= r.planned_end + r.clean_min * 60e3), actual: st.map(x => x.emp_id + ' ' + iso(x.planned_from) + '–' + iso(x.planned_to)).join('; ') + ' (run ' + iso(r.planned_start) + '–' + iso(r.planned_end) + ')' };
+    return { pass: st.every(x => x.planned_from === r.planned_start - r.prep_min * 60e3 && x.planned_to <= r.planned_end + r.clean_min * 60e3), actual: st.map(x => x.emp_id + ' ' + iso(x.planned_from) + '–' + iso(x.planned_to)).join('; ') + ' (run ' + iso(r.planned_start) + '–' + iso(r.planned_end) + ')' };
   });
 
 

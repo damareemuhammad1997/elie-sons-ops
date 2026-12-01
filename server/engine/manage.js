@@ -14,7 +14,10 @@ const PLANNING = ['Draft', 'Planned', 'Assigned', 'Awaiting Acknowledgement', 'C
 const ROLLBACK = { rollback: true };
 
 /* ---------- templates ---------- */
+/* Every vehicle run starts from and returns to the transport base (setting transport_base: Pointe aux Sables), whatever
+   the branch. Without that setting, the branch's base (or the nearest one) is used as before. */
 function nearestBase(locId, branchId) {
+  const tb = D.setting('transport_base', null); if (tb && D.one('SELECT id FROM locations WHERE id=?', tb)) return tb;
   const b = branchId && D.one('SELECT base_location FROM branches WHERE id=?', branchId); if (b && b.base_location) return b.base_location;
   const l = D.one('SELECT * FROM locations WHERE id=?', locId); const bases = D.all("SELECT * FROM locations WHERE type='Branch'");
   if (!l) return bases[0].id; return bases.map(x => [x.id, require('../util').hav(x, l)]).sort((a, b) => a[1] - b[1])[0][0];
@@ -37,8 +40,8 @@ function checkCase(cs, now, o) {
   if (cs.contract_no && !D.one('SELECT no FROM contracts WHERE no=?', String(cs.contract_no))) throw new AppError(400, 'CONTRACT_NOT_FOUND', 'Contract ' + cs.contract_no + ' was not found in the contract system.');
   [['deceased', 200], ['contact', 500], ['instructions', 2000]].forEach(([k, n]) => { if (cs[k] != null && String(cs[k]).length > n) throw new AppError(400, 'TOO_LONG', k[0].toUpperCase() + k.slice(1) + ' is too long (maximum ' + n + ' characters).'); });
 }
-/* Minutes from the run's planned start (preparation, then driving and waiting) until it arrives at `dest`; null if it never goes there. */
-function minutesToReach(legs, dest, prep) { let t = prep; for (const l of legs) { t += F.legEst(l.from_loc, l.to_loc).min; if (l.to_loc === dest) return t; t += l.wait_min || 0; } return null; }
+/* Minutes from the run's departure (its planned start) until it arrives at `dest`, driving and waiting; null if it never goes there. */
+function minutesToReach(legs, dest) { let t = 0; for (const l of legs) { t += F.legEst(l.from_loc, l.to_loc).min; if (l.to_loc === dest) return t; t += l.wait_min || 0; } return null; }
 const ceremonyBuffer = () => +D.setting('ceremony_buffer_min', 15); // cortège vehicles are in place this long before the ceremony starts
 /** Build the proposed operation (missions → runs → legs) from a template and the case details. */
 function generate(templateId, cs, opts) {
@@ -54,9 +57,9 @@ function generate(templateId, cs, opts) {
     const anchor = md.anchor === 'funeral' ? funeralAt : collectAt; if (md.anchor === 'funeral' && !funeralAt) continue;
     const runs = md.runs.map((rd, i) => {
       const legs = rd.legs.map(l => ({ from_loc: P[l[0]] || l[0], to_loc: P[l[1]] || l[1], wait_min: (l[2] || {}).wait || 0, needs_collection: !!(l[2] || {}).collect, needs_handover: !!(l[2] || {}).handover })).filter(l => l.from_loc && l.to_loc && l.from_loc !== l.to_loc);
-      const prep = rd.prep || 15; let start = anchor + (rd.offset || 0) * MIN;
+      const prep = rd.prep || 15; let start = anchor + (rd.offset || 0) * MIN; // planned start = departure from the base (preparation is before it)
       // cortège: the template's offset is a minimum lead time; the run starts early enough to reach the ceremony before it begins
-      if (md.anchor === 'funeral' && P.$ceremony) { const toCer = minutesToReach(legs, P.$ceremony, prep); if (toCer != null) start = Math.min(start, Math.floor((funeralAt - (ceremonyBuffer() + toCer) * MIN) / (5 * MIN)) * 5 * MIN); }
+      if (md.anchor === 'funeral' && P.$ceremony) { const toCer = minutesToReach(legs, P.$ceremony); if (toCer != null) start = Math.min(start, Math.floor((funeralAt - (ceremonyBuffer() + toCer) * MIN) / (5 * MIN)) * 5 * MIN); }
       return { role: rd.role, required_categories: rd.cats, required_staff: rd.staff, passengers: rd.passengers || 0, prep_min: prep, clean_min: rd.clean || 20, planned_start: localIso(start), optional: !!rd.optional, legs, vehicle_id: null, staff: [] };
     }).filter(r => r.legs.length);
     missions.push({ kind: md.kind, name: md.name, priority: md.priority || (def.emergency ? 'Emergency' : 'Normal'), runs });
@@ -94,7 +97,7 @@ function insertOperation(ctx, p) {
         required_staff: num(rd.required_staff || 1, 'required staff', { min: 1, max: 30 }), passengers: num(rd.passengers || 0, 'passengers', { min: 0, max: 60 }), required_categories: JSON.stringify(rd.required_categories || []), needs_collection: rd.legs.some(l => l.needs_collection) ? 1 : 0, needs_handover: rd.legs.some(l => l.needs_handover) ? 1 : 0, flags: '[]' });
       rd.legs.forEach((l, j) => { if (!D.one('SELECT id FROM locations WHERE id=?', l.from_loc) || !D.one('SELECT id FROM locations WHERE id=?', l.to_loc)) throw new AppError(400, 'LOCATION', 'Unknown location on run ' + (i + 1)); D.insert('legs', { id: id + '-L' + (j + 1), run_id: id, seq: j + 1, from_loc: l.from_loc, to_loc: l.to_loc, wait_min: num(l.wait_min || 0, 'waiting time', { min: 0, max: 600 }), needs_collection: l.needs_collection ? 1 : 0, needs_handover: l.needs_handover ? 1 : 0, status: 'Planned' }); });
       const end = O.recalcLegs(id);
-      (rd.staff || []).forEach(s => { if (!s.emp_id) return; D.insert('run_staff', { id: id + '-' + s.emp_id, run_id: id, emp_id: s.emp_id, role: s.role || 'Funeral assistant', planned_from: start, planned_to: end + D.one('SELECT clean_min FROM runs WHERE id=?', id).clean_min * MIN, status: 'Assigned' }); });
+      (rd.staff || []).forEach(s => { if (!s.emp_id) return; D.insert('run_staff', { id: id + '-' + s.emp_id, run_id: id, emp_id: s.emp_id, role: s.role || 'Funeral assistant', planned_from: start - (rd.prep_min == null ? 15 : +rd.prep_min) * MIN, planned_to: end + D.one('SELECT clean_min FROM runs WHERE id=?', id).clean_min * MIN, status: 'Assigned' }); });
       O.syncBookings(id); // database-level conflict control
       created.push(id);
     });
@@ -183,7 +186,7 @@ function assignStaff(ctx, runId, empId, role) {
     if (D.one('SELECT id FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NULL', runId, empId)) throw new AppError(409, 'DUPLICATE', 'Already assigned to this run.');
     if (!['Driver', 'Funeral assistant', 'Team leader', 'Bearer'].includes(role)) throw new AppError(400, 'ROLE', 'Invalid role');
     D.run('DELETE FROM run_staff WHERE run_id=? AND emp_id=? AND released_at IS NOT NULL AND joined_at IS NULL', runId, empId);
-    D.insert('run_staff', { id: runId + '-' + empId + (D.one('SELECT id FROM run_staff WHERE id=?', runId + '-' + empId) ? '-' + Date.now().toString(36) : ''), run_id: runId, emp_id: empId, role, planned_from: r.planned_start, planned_to: r.planned_end + r.clean_min * MIN, status: 'Assigned' });
+    D.insert('run_staff', { id: runId + '-' + empId + (D.one('SELECT id FROM run_staff WHERE id=?', runId + '-' + empId) ? '-' + Date.now().toString(36) : ''), run_id: runId, emp_id: empId, role, planned_from: O.crewFrom(r), planned_to: r.planned_end + r.clean_min * MIN, status: 'Assigned' });
     O.syncBookings(runId);
     const e = O.eligibility(runId, { phase: 'plan', now: ctx.now }), eb = e.blocks.filter(b => b.res === empId || b.code === 'MULTIPLE_DRIVERS');
     if (eb.length) throw new AppError(409, 'NOT_ELIGIBLE', eb.map(b => b.msg).join(' '), { issues: eb });

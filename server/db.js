@@ -163,6 +163,9 @@ function open(dir, file) {
   migrate();
   // cases created before the intake process existed are treated as active cases sorted by contract
   db.exec("UPDATE cases SET intake_status='Active', client_type=COALESCE(client_type, CASE WHEN contract_no IS NOT NULL THEN 'Scheme' ELSE 'Invoice' END) WHERE intake_status IS NULL");
+  // one transport base for every vehicle, not tied to any branch (the client's yard at Pointe aux Sables); the pin is approximate until set in Settings → Locations
+  db.prepare("INSERT OR IGNORE INTO locations(id, name, type, lat, lng, address, geofence_m) VALUES('BASE-PAS', 'Elie & Sons base — Pointe aux Sables', 'Base', -20.1690, 57.4680, 'Pointe aux Sables (approximate position — set the exact pin)', 200)").run();
+  db.prepare("INSERT OR IGNORE INTO settings(k, v) VALUES('transport_base', '\"BASE-PAS\"')").run();
   return db;
 }
 const conv = p => p.map(v => v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : (v !== null && typeof v === 'object' ? JSON.stringify(v) : v));

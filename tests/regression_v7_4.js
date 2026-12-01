@@ -185,6 +185,20 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: !!ok, actual: msg };
   });
 
+  /* ---- every run starts from the Pointe aux Sables base; the collection time is the departure from the base ---- */
+  await test('V74-11', 'All branches: runs leave from and return to the Pointe aux Sables base; the vehicle leaves at the collection time, preparation before', async () => {
+    const log = [];
+    for (const br of ['B1', 'B2', 'B3']) {
+      const cs = { branch_id: br, service_type: 'Collection only', deceased: 'QA base (synthetic)', loc_deceased: 'H-VIC', funeral_home: 'FH-RH', collect_at: day + 'T10:00' };
+      const g = await admin('POST', '/api/operations/generate', { template: 'HOSP_COLL', case: cs }), pv = await admin('POST', '/api/operations/preview', { case: cs, template: 'HOSP_COLL', missions: g.missions }), r = pv.runs[0];
+      log.push(br + ' ' + r.legs[0].from + '→…→' + r.legs[r.legs.length - 1].to + ' starts ' + iso(r.planned_start).slice(11) + ' departs ' + iso(r.legs[0].dep).slice(11));
+    }
+    const base = DB().one("SELECT name, type FROM locations WHERE id='BASE-PAS'"), branches = DB().all("SELECT base_location FROM branches").map(b => b.base_location).includes('BASE-PAS');
+    log.push(base.name + ' · ' + base.type + ' · tied to a branch ' + branches);
+    const want = 'B1 BASE-PAS→…→BASE-PAS starts 10:00 departs 10:00|B2 BASE-PAS→…→BASE-PAS starts 10:00 departs 10:00|B3 BASE-PAS→…→BASE-PAS starts 10:00 departs 10:00|Elie & Sons base — Pointe aux Sables · Base · tied to a branch false';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -19,16 +19,17 @@ const vehicle = id => D.one('SELECT * FROM vehicles WHERE id=?', id);
 const emp = id => D.one('SELECT * FROM employees WHERE id=?', id);
 
 /* ---------- planning ---------- */
+const crewFrom = r => r.planned_start - (r.prep_min || 0) * MIN; // the crew is committed from the start of preparation
 function recalcLegs(runId, oldStart) {
   const r = D.one('SELECT * FROM runs WHERE id=?', runId), legs = D.all('SELECT * FROM legs WHERE run_id=? ORDER BY seq', runId);
-  let t = r.planned_start + r.prep_min * MIN;
+  let t = r.planned_start; // the planned start is the departure from the base; preparation (prep_min) is before it
   for (const l of legs) { const e = F.legEst(l.from_loc, l.to_loc); const dep = t, arr = t + e.min * MIN; D.update('legs', l.id, { km_est: e.km, min_est: e.min, planned_dep: dep, planned_arr: arr }); t = arr + l.wait_min * MIN; }
   const end = Math.max(t, r.planned_start + 15 * MIN);
   D.update('runs', runId, { planned_end: end });
   // staff on the whole run follow its new times; a member joining part-way keeps the same offset when the run moves
-  const was = oldStart != null ? oldStart : r.planned_start, delta = r.planned_start - was;
+  const wasStart = oldStart != null ? oldStart : r.planned_start, delta = r.planned_start - wasStart;
   D.all('SELECT * FROM run_staff WHERE run_id=? AND released_at IS NULL', runId).forEach(s => {
-    if (s.role === 'Driver' || s.planned_from <= was) D.update('run_staff', s.id, { planned_from: r.planned_start, planned_to: end + r.clean_min * MIN });
+    if (s.role === 'Driver' || s.planned_from <= wasStart) D.update('run_staff', s.id, { planned_from: crewFrom(r), planned_to: end + r.clean_min * MIN });
     else if (delta) D.update('run_staff', s.id, { planned_from: s.planned_from + delta, planned_to: Math.min(s.planned_to + delta, end + r.clean_min * MIN) });
   });
   return end;
@@ -266,4 +267,4 @@ function notifyEmp(ctx, empId, title, body, prio, link, dedupe) {
   const u = D.one("SELECT id FROM users WHERE employee_id=? AND active=1 ORDER BY CASE WHEN role IN ('Driver','Funeral Assistant','Team Leader') THEN 0 ELSE 1 END LIMIT 1", empId); if (!u) return;
   require('../services/notify').notify({ userId: u.id, title, body, prio, link, dedupe });
 }
-module.exports = { custodyGaps, RUN_TERMINAL, RUN_DONE, RUN_TRANSITIONS, recalcLegs, runKm, lastLoc, firstLoc, syncBookings, conflictsFor, eligibility, requireEligible, transition, missionStatus, caseStatus, generateTimeEntries, notifyEmp, bookingWindow };
+module.exports = { crewFrom, custodyGaps, RUN_TERMINAL, RUN_DONE, RUN_TRANSITIONS, recalcLegs, runKm, lastLoc, firstLoc, syncBookings, conflictsFor, eligibility, requireEligible, transition, missionStatus, caseStatus, generateTimeEntries, notifyEmp, bookingWindow };
