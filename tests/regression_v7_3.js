@@ -422,6 +422,22 @@ const flagsOf = id => DB().J(DB().one('SELECT flags FROM runs WHERE id=?', id).f
     return { pass: log.join('|') === want, actual: log.join('; ') };
   });
 
+  await test('V73-33', 'Fleet Planner data is shared in the database: same for every user, stale saves refused with the current value, view-only roles cannot change it', async () => {
+    const adm = await E('admin'), disp = await E('dispatcher'), exec = await E('exec'), hr = await E('hr'), log = [];
+    const s0 = await adm('GET', '/api/planner/state'); log.push('empty ' + (Object.keys(s0.items).length === 0) + ' admin edits ' + s0.canEdit);
+    const a = await adm('PUT', '/api/planner/state/added', { value: [{ id: 'n1', v: 'merc' }], rev: 0 });
+    const seen = await disp('GET', '/api/planner/state'); log.push('dispatcher sees ' + JSON.stringify(seen.items.added.value) + ' by ' + seen.items.added.by);
+    const stale = await refuse(disp('PUT', '/api/planner/state/added', { value: [{ id: 'n2', v: 'bmw' }], rev: 0 }));
+    log.push('stale ' + stale.code + ' gets current ' + JSON.stringify(stale.details.value));
+    const b = await disp('PUT', '/api/planner/state/added', { value: [{ id: 'n1', v: 'merc' }, { id: 'n2', v: 'bmw' }], rev: stale.details.rev });
+    const since = await adm('GET', '/api/planner/state?since=' + a.rev); log.push('since lists ' + Object.keys(since.items).join(',') + ' rev up ' + (b.rev > a.rev) + ' no value ' + (since.items.added.value === undefined));
+    const ro = await refuse(exec('PUT', '/api/planner/state/tol', { value: 5, rev: 0 })), exView = await exec('GET', '/api/planner/state');
+    const bad = await refuse(adm('PUT', '/api/planner/state/evil', { value: 1, rev: 0 })), none = await refuse(hr('GET', '/api/planner/state'));
+    log.push('exec views ' + !exView.canEdit + ' exec saves ' + ro.code + ' unknown key ' + bad.code + ' hr ' + none.code);
+    const want = 'empty true admin edits true|dispatcher sees [{"id":"n1","v":"merc"}] by admin|stale STALE gets current [{"id":"n1","v":"merc"}]|since lists added rev up true no value true|exec views true exec saves FORBIDDEN unknown key KEY hr FORBIDDEN';
+    return { pass: log.join('|') === want, actual: log.join('; ') };
+  });
+
   const ok = results.filter(r => r.pass).length; console.log('\n' + ok + '/' + results.length + ' passed');
   srv.close(); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

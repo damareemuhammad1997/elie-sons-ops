@@ -1,6 +1,6 @@
 'use strict';
 /* Fleet Planner — vehicles, bookings calendar, drivers, live tracking, servicing & renewals, cost report, destination benchmark, driver app preview.
-   Preview data is kept in this browser (localStorage); road distances come from map.json (© OpenStreetMap contributors, ODbL). */
+   Data is kept in the system's shared database (store.js) so every browser and user sees the same planner; road distances come from map.json (© OpenStreetMap contributors, ODbL). */
 {
 /* ================= basics ================= */
 let seed=11;const rnd=()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
@@ -17,7 +17,7 @@ const dlong=d=>d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month
 const rs=n=>'Rs '+Math.round(n).toLocaleString('en-GB');
 const km1=n=>(Math.round(n*10)/10).toLocaleString('en-GB',{minimumFractionDigits:1,maximumFractionDigits:1});
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const LS={get(k,d){try{return JSON.parse(localStorage.getItem('elie-fleet2-'+k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem('elie-fleet2-'+k,JSON.stringify(v));return true}catch(e){return false}}};
+const LS=window.PlannerStore; // shared database on the server (store.js); personal marks stay in this browser
 /* ================= places & routes ================= */
 const PL={base:'Elie & Sons, Roches-Brunes',pl:'Cimetière de l’Ouest, Port Louis',jee:'Dr A.G. Jeetoo Hospital, Port Louis',rh:'Rose-Hill',qb:'Cimetière St Jean, Quatre Bornes',vic:'Victoria Hospital, Candos',cp:'Cimetière de Bigara, Curepipe',ssrn:'SSRN Hospital, Pamplemousses',gb:'Grand Baie',fl:'Centre de Flacq',mb:'Mahébourg',ssr:'SSR Airport, Plaine Magnien'};
 const PK=Object.keys(PL);

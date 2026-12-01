@@ -157,6 +157,7 @@ function open(dir, file) {
   db.exec('CREATE TABLE IF NOT EXISTS transfer_requests(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), from_loc TEXT, to_loc TEXT, wanted_at INTEGER, note TEXT, status TEXT NOT NULL, requested_by TEXT, requested_at INTEGER, allocated_by TEXT, allocated_at INTEGER, run_id TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS sfr_visits(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), emp_id TEXT NOT NULL, location_id TEXT, time_in INTEGER NOT NULL, time_out INTEGER, in_lat REAL, in_lng REAL, in_dist_m INTEGER, out_lat REAL, out_lng REAL, out_dist_m INTEGER, device_id TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS morgue_events(id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id), kind TEXT NOT NULL, at INTEGER NOT NULL, user_id TEXT, username TEXT, data TEXT, note TEXT); CREATE INDEX IF NOT EXISTS morgue_case ON morgue_events(case_id)');
+  db.exec('CREATE TABLE IF NOT EXISTS planner_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT)'); // Fleet Planner: shared by every browser and user
   db.exec('CREATE TABLE IF NOT EXISTS login_failures(user_id TEXT NOT NULL, ip TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_at INTEGER, PRIMARY KEY(user_id, ip))');
   migrate();
   // cases created before the intake process existed are treated as active cases sorted by contract

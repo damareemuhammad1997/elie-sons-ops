@@ -133,6 +133,26 @@ r('GET', '/api/cases/:id', (ctx, q, b, req, p) => {
 /* ---------- flower shop (catalogue with 3D visuals, orders from a funeral case, florist's preparation and delivery) ---------- */
 const FL = require('./engine/flowers');
 const flowerRead = ctx => { if (!ctx.can(P.FLOWER_ORDER) && !ctx.can(P.FLOWER_SHOP)) ctx.need(P.FLOWER_ORDER, 'open the flower shop'); };
+/* ---------- Fleet Planner: shared state (one record per kind of data; every browser and user sees the same) ----------
+   Each save names the revision it was based on; if someone else saved in between, the save is refused with the current
+   value (STALE) and the page merges both changes before saving again. */
+const PLANNER_KEYS = ['added', 'removed', 'trips', 'out', 'hist', 'vedit', 'vehicles', 'fuel', 'photos', 'bm', 'bmadd', 'tol', 'causes', 'cause'];
+const plannerRead = ctx => { if (!ctx.can(P.FLEET_R) && !ctx.can(P.CASE_R)) throw new AppError(403, 'FORBIDDEN', 'Your role cannot open the Fleet Planner.'); };
+r('GET', '/api/planner/state', (ctx, q) => {
+  plannerRead(ctx); const since = +q.since || 0, rows = D.all('SELECT key, value, rev, updated_at, updated_by FROM planner_state WHERE rev > ? ORDER BY rev', since);
+  return { rev: (D.one('SELECT MAX(rev) r FROM planner_state') || {}).r || 0, canEdit: ctx.can(P.FLEET_W) || ctx.can(P.DISPATCH), items: Object.fromEntries(rows.map(x => [x.key, { value: since ? undefined : JSON.parse(x.value), rev: x.rev, at: x.updated_at, by: x.updated_by }])) };
+});
+r('PUT', '/api/planner/state/:key', (ctx, q, b, req, p) => D.tx(() => {
+  if (!ctx.can(P.FLEET_W)) ctx.write(P.DISPATCH, 'change the Fleet Planner'); else ctx.write(P.FLEET_W, 'change the Fleet Planner');
+  if (!PLANNER_KEYS.includes(p.key)) throw new AppError(400, 'KEY', 'Unknown planner data');
+  if (b.value === undefined) throw new AppError(400, 'VALUE', 'Value missing');
+  const cur = D.one('SELECT rev, value, updated_by FROM planner_state WHERE key=?', p.key), base = b.rev == null ? 0 : +b.rev;
+  if ((cur ? cur.rev : 0) !== base) throw new AppError(409, 'STALE', 'Changed by ' + ((cur && cur.updated_by) || 'someone else') + ' in the meantime.', { value: cur ? JSON.parse(cur.value) : null, rev: cur ? cur.rev : 0 });
+  const rev = ((D.one('SELECT MAX(rev) r FROM planner_state') || {}).r || 0) + 1, now = Date.now(), json = JSON.stringify(b.value);
+  D.run('INSERT INTO planner_state(key, value, rev, updated_at, updated_by) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, rev=excluded.rev, updated_at=excluded.updated_at, updated_by=excluded.updated_by', p.key, json, rev, now, ctx.user.username);
+  if (p.key !== 'tol') D.audit(ctx, 'Fleet Planner', p.key, 'Saved', null, { size: json.length });
+  return { rev };
+}));
 r('GET', '/api/flowers/catalogue', (ctx, q) => { flowerRead(ctx); return { kinds: FL.KINDS, shapes: FL.SHAPES, flowerTypes: FL.FLOWER_TYPES, items: FL.catalogue({ all: q.all && ctx.can(P.FLOWER_SHOP) }) }; });
 r('POST', '/api/flowers/products', (ctx, q, b) => { ctx.write(P.FLOWER_SHOP, 'manage the flower catalogue'); return FL.saveProduct(ctx, null, b); });
 r('PATCH', '/api/flowers/products/:id', (ctx, q, b, req, p) => { ctx.write(P.FLOWER_SHOP, 'manage the flower catalogue'); return FL.saveProduct(ctx, p.id, b); });

@@ -207,7 +207,7 @@ footer{font-size:13px;color:var(--mute);margin-top:32px}
 <div class="shell">
 <aside class="side"><a class="brandbox" href="/home/" title="All modules"><b class="brand">Elie &amp; Sons</b><span>Fleet Planner</span></a>
   <nav id="nav"><a href="#fleet" data-v="fleet">Fleet</a><a href="#bookings" data-v="bookings">Bookings</a><a href="#drivers" data-v="drivers">Drivers</a><a href="#live" data-v="live">Live tracking</a><a href="#service" data-v="service">Servicing &amp; repairs</a><a href="#costs" data-v="costs">Cost report</a><a href="#bench" data-v="bench">Destination benchmark</a><a href="#app" data-v="app">Driver app</a></nav>
-  <div class="sidefoot"><a href="/home/">⌂ All modules</a><a href="/erp/#/fleet/vehicles">ERP fleet records</a><a href="/m/">Fleet Connect app</a><span>Preview module · sample data, not yet linked to the ERP database</span></div></aside>
+  <div class="sidefoot"><a href="/home/">⌂ All modules</a><a href="/erp/#/fleet/vehicles">ERP fleet records</a><a href="/m/">Fleet Connect app</a><span>Preview module · shared by every user (saved in the system database) · its sample vehicles are not yet the ERP fleet records</span></div></aside>
 <div class="mainc">
   <header class="topb"><b>Fleet Planner</b><span class="tag">Preview</span><span class="sp"></span><span class="clock" id="clock"></span><a class="lk" href="/home/">All modules</a><a class="lk" href="/erp/">Open ERP</a></header>
   <main id="main"></main>
@@ -216,6 +216,6 @@ footer{font-size:13px;color:var(--mute);margin-top:32px}
 <div class="modal" id="modal" hidden><form class="sheet" id="form"><h2 id="mTitle">New booking</h2><div class="fg" id="mBody"></div><p class="err" id="mErr"></p><div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="btn g" id="mCancel">Cancel</button><button class="btn" type="submit" id="mSave">Save</button></div></form></div>
 <div class="pop" id="pop" hidden></div>
 <script src="/shared/vendor/leaflet/leaflet.js"></script>
-<script src="planner.js"></script>
+<script src="store.js"></script>
 </body>
 </html>
